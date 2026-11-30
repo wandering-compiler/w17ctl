@@ -56,6 +56,14 @@ type Deps struct {
 	// HasSnapshot reports whether a stored snapshot exists for a branch.
 	HasSnapshot func(branch string) bool
 
+	// CurrentCommit / LastLiveCommit / SetLastLiveCommit name the commit HEAD
+	// is at now and the one it was at when the live stores were last built,
+	// so a switch onto that very commit carries the stores over (see Run).
+	// Optional: nil, or an empty commit, keeps every switch a restore.
+	CurrentCommit     func() string
+	LastLiveCommit    func() (string, error)
+	SetLastLiveCommit func(commit string) error
+
 	// Quiesce stops every container except the stateful stores.
 	Quiesce func(ctx context.Context) error
 
@@ -95,6 +103,10 @@ type Outcome struct {
 	// Fresh is true when the incoming branch had no snapshot and was
 	// built fresh + fixture-seeded (only meaningful when Switched).
 	Fresh bool
+	// CarriedOver is true when the switch landed on the very commit the live
+	// stores were built at, so they were kept as they are rather than
+	// replaced by the incoming branch's snapshot.
+	CarriedOver bool
 	// Unsnapshotted names the outgoing branch that was left WITHOUT a
 	// snapshot because --no-snapshot was given. Empty on every ordinary
 	// run. The caller reports it in the line that announces success, so
@@ -159,13 +171,32 @@ func Run(ctx context.Context, d Deps) (Outcome, error) {
 	}
 	out.From = last
 
+	// The commit the stores were last built at, and the one HEAD is at now.
+	// Read before anything is recorded: the comparison is against the build
+	// that filled the stores, not this one.
+	head, lastCommit := "", ""
+	if d.CurrentCommit != nil && d.LastLiveCommit != nil && d.SetLastLiveCommit != nil {
+		head = d.CurrentCommit()
+		if lastCommit, err = d.LastLiveCommit(); err != nil {
+			return out, fmt.Errorf("reconcile: read last-live commit: %w", err)
+		}
+	}
+	record := func() error {
+		if err := d.SetLastLive(current); err != nil {
+			return fmt.Errorf("reconcile: record live branch: %w", err)
+		}
+		if head != "" {
+			if err := d.SetLastLiveCommit(head); err != nil {
+				return fmt.Errorf("reconcile: record live commit: %w", err)
+			}
+		}
+		return nil
+	}
+
 	// No switch: first build (last=="") or same branch. Just (re)record
 	// the live branch; the caller's diff-apply brings the DB current.
 	if last == "" || last == current {
-		if err := d.SetLastLive(current); err != nil {
-			return out, fmt.Errorf("reconcile: record live branch: %w", err)
-		}
-		return out, nil
+		return out, record()
 	}
 
 	// Switch detected: last != current.
@@ -197,12 +228,25 @@ func Run(ctx context.Context, d Deps) (Outcome, error) {
 		}
 	}
 
-	if d.HasSnapshot != nil && d.HasSnapshot(current) {
+	switch {
+	// A switch onto the very commit the stores were built at — a branch
+	// fast-forward merged into this one and deleted, a second name for the
+	// same commit — is not a switch of code. The stores already hold what
+	// this tree describes, and the incoming branch's snapshot is OLDER: on
+	// 2026-11-29 an adopter merged a branch into main this way and the switch
+	// replaced the branch's data with main's from a week before. The stores
+	// are kept; the outgoing branch was snapshotted above all the same, so
+	// nothing is lost either way.
+	case !d.SkipSnapshot && head != "" && head == lastCommit:
+		out.CarriedOver = true
+		logf("%q is at %s, the commit the stores were built at — keeping them as they are (%q's own snapshot is not restored)",
+			current, shortCommit(head), current)
+	case d.HasSnapshot != nil && d.HasSnapshot(current):
 		logf("restoring snapshot for %q", current)
 		if err := d.Restore(ctx, current); err != nil {
 			return out, fmt.Errorf("reconcile: restore %q: %w", current, err)
 		}
-	} else {
+	default:
 		out.Fresh = true
 		logf("no snapshot for %q — building fresh + seeding fixtures", current)
 		if err := d.BuildFresh(ctx); err != nil {
@@ -222,9 +266,17 @@ func Run(ctx context.Context, d Deps) (Outcome, error) {
 		}
 	}
 
-	if err := d.SetLastLive(current); err != nil {
-		return out, fmt.Errorf("reconcile: record live branch: %w", err)
+	if err := record(); err != nil {
+		return out, err
 	}
 	logf("reconcile complete — local stores now match %q", current)
 	return out, nil
+}
+
+// shortCommit is a commit as a person reads it in a log line.
+func shortCommit(c string) string {
+	if len(c) > 10 {
+		return c[:10]
+	}
+	return c
 }

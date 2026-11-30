@@ -23,6 +23,27 @@ func codegenMinor(pin string) string {
 	return semver.MajorMinor(v)
 }
 
+// ProjectCodegenLine is the codegen line (`vMAJOR.MINOR`) the project at root
+// generates with, read from w17/lock.yaml's codegen_version; "" when there is
+// no lock to read or the pin is not a version.
+func ProjectCodegenLine(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "w17", "lock.yaml"))
+	if err != nil {
+		return ""
+	}
+	var lk struct {
+		CodegenVersion string `yaml:"codegen_version"`
+	}
+	if yaml.Unmarshal(data, &lk) != nil {
+		return ""
+	}
+	line := codegenMinor(lk.CodegenVersion)
+	if !semver.IsValid(line) {
+		return ""
+	}
+	return line
+}
+
 // checkPluginEngines refuses a run whose project installs a plugin written for
 // a newer codegen minor than the one the project generates with. A plugin's
 // requires_sdk names the SDK it needs, and an SDK minor is generated only by

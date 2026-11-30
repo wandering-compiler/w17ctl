@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/wandering-compiler/w17ctl/internal/remote"
+	"github.com/wandering-compiler/sdk/go/tooling/migrate"
 )
 
 // Store addresses one project's remote snapshot area.
@@ -90,15 +91,24 @@ func saveCommand(remoteDir, dir, schemaHash string, pgServices []string) string 
 }
 
 // loadCommand builds the remote shell command that restores every pg
-// service from its dump (clean + if-exists so a re-restore is idempotent).
+// service from its dump. A savepoint REPLACES the database, as a local one
+// does (sdk migrate's Postgres restore): pg_restore renders the dump as SQL,
+// migrate.RestorePreambleSQLPostgres empties the database ahead of it, and psql
+// replays both in ONE transaction. Restored straight with `pg_restore --clean`,
+// the dump's DROPs named only the savepoint's objects, so a schema changed
+// since the save (a foreign key under another name) stopped it half-way; now
+// a restore that fails changes nothing. The SQL is rendered to a file first:
+// sh has no pipefail, and a pg_restore that died mid-stream would otherwise
+// hand psql a truncated script to commit. The preamble travels in the
+// environment, so no quoting of it reaches the inner shell.
 func loadCommand(remoteDir, dir string, pgServices []string) string {
 	var b strings.Builder
 	b.WriteString("set -e; cd ")
 	b.WriteString(remote.ShellQuote(remoteDir))
 	for _, svc := range pgServices {
 		final := path.Join(dir, svc+".dump")
-		fmt.Fprintf(&b, "; docker compose exec -T %s sh -c 'pg_restore --clean --if-exists --no-owner -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\"' < %s",
-			remote.ShellQuote(svc), remote.ShellQuote(final))
+		fmt.Fprintf(&b, "; docker compose exec -T -e W17_RESTORE_PREAMBLE=%s %s sh -c 'set -e; t=$(mktemp); trap \"rm -f $t\" EXIT; pg_restore --clean --if-exists --no-owner -f \"$t\"; { printf \"%%s\" \"$W17_RESTORE_PREAMBLE\"; cat \"$t\"; } | psql -X -q -v ON_ERROR_STOP=1 --single-transaction -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\"' < %s",
+			remote.ShellQuote(migrate.RestorePreambleSQLPostgres), remote.ShellQuote(svc), remote.ShellQuote(final))
 	}
 	return b.String()
 }

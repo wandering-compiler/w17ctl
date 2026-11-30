@@ -88,6 +88,11 @@ type Plugin struct {
 type Sources struct {
 	ClientCurrent string
 	ClientLatest  func() (string, error)
+	// CodegenLine is the codegen line the project generates with (its lock's
+	// codegen_version, "v0.1" with none). A client from an older line builds
+	// the way its own line does, so updating it is REQUIRED, and the console
+	// refuses such a client at placement.
+	CodegenLine string
 
 	SdkCurrent string // what the project builds against; "" = unknown (co-dev, no pin)
 	SdkLatest  func() (string, error)
@@ -106,12 +111,28 @@ type Sources struct {
 func Check(s Sources) Report {
 	var r Report
 
-	if s.ClientLatest != nil && semver.IsValid(s.ClientCurrent) {
-		if latest, err := s.ClientLatest(); err != nil {
-			r.Unknown = append(r.Unknown, fmt.Sprintf("w17ctl (%v)", err))
-		} else if semver.IsValid(latest) && semver.Compare(latest, s.ClientCurrent) > 0 {
-			r.Items = append(r.Items, Item{Kind: KindClient, Current: s.ClientCurrent, Latest: latest,
-				Fix: "w17ctl update"})
+	if semver.IsValid(s.ClientCurrent) {
+		latest := ""
+		if s.ClientLatest != nil {
+			if v, err := s.ClientLatest(); err != nil {
+				r.Unknown = append(r.Unknown, fmt.Sprintf("w17ctl (%v)", err))
+			} else if semver.IsValid(v) {
+				latest = v
+			}
+		}
+		line := semver.MajorMinor(s.ClientCurrent)
+		required := semver.IsValid(s.CodegenLine) && semver.Compare(line, s.CodegenLine) < 0
+		target := latest
+		if required && (target == "" || semver.Compare(semver.MajorMinor(target), s.CodegenLine) < 0) {
+			target = s.CodegenLine
+		}
+		if required || (target != "" && semver.Compare(target, s.ClientCurrent) > 0) {
+			it := Item{Kind: KindClient, Current: s.ClientCurrent, Latest: target, Required: required,
+				Fix: "w17ctl update"}
+			if required {
+				it.Why = fmt.Sprintf("the project's codegen %s (a %s w17ctl generates the %s way)", s.CodegenLine, line, line)
+			}
+			r.Items = append(r.Items, it)
 		}
 	}
 

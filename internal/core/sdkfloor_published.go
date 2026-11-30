@@ -7,4 +7,4 @@
 
 package core
 
-func init() { SdkFloor = "v0.2.2" }
+func init() { SdkFloor = "v0.2.3" }

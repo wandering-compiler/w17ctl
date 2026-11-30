@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/pluginfetch"
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
@@ -76,7 +79,7 @@ func runSign(cl core.CodegenConsole, dir string, printOnly bool) error {
 		Digest:       digest,
 	})
 	if err != nil {
-		return catalogueError("plugin sign", err)
+		return signRefusal(err)
 	}
 
 	if printOnly {
@@ -195,4 +198,21 @@ func confirmVerifiable(cl core.CodegenConsole, manifest []byte, source, digest, 
 			state, resp.GetSignature().GetDetail())
 	}
 	return nil
+}
+
+// signRefusal names what a PERMISSION_DENIED for SignPluginRelease asks for:
+// a grant in the organization the request named, which an API token has only
+// through the plugin-release role. The release workflow's token was refused
+// this way while the hint beside it blamed a local build, and the token's
+// role, not the binary, was the fix.
+func signRefusal(err error) error {
+	if st, ok := status.FromError(err); ok && st.Code() == codes.PermissionDenied {
+		return fmt.Errorf("plugin sign: %w\n"+
+			"  the account that signs holds no grant for SignPluginRelease in the organization this\n"+
+			"  request named (the w17/lock.yaml above the plugin, or the default org).\n"+
+			"  a person signs from a session with org-admin or org-worker there; an API token\n"+
+			"  (W17_TOKEN, a release workflow) signs only when its machine account holds the\n"+
+			"  plugin-release role in that organization — ask an org-admin to grant it", err)
+	}
+	return catalogueError("plugin sign", err)
 }

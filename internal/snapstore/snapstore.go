@@ -715,6 +715,35 @@ func (s *Store) SetLastLive(branch string) error {
 	return nil
 }
 
+// lastLiveCommitFile records the commit HEAD was at when w17 last built the
+// live stores, beside lastLiveFile: a switch onto that very commit carries the
+// stores over instead of restoring the incoming branch's older snapshot.
+const lastLiveCommitFile = ".last-live-commit"
+
+// LastLiveCommit returns the commit recorded with the live branch, or "" when
+// none is (a build before the commit was recorded, or none yet).
+func (s *Store) LastLiveCommit() (string, error) {
+	body, err := os.ReadFile(filepath.Join(s.tmpDir, lastLiveCommitFile))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("snapstore LastLiveCommit: %w", err)
+	}
+	return strings.TrimSpace(string(body)), nil
+}
+
+// SetLastLiveCommit records the commit the live stores were built at.
+func (s *Store) SetLastLiveCommit(commit string) error {
+	if err := os.MkdirAll(s.tmpDir, 0o755); err != nil {
+		return fmt.Errorf("snapstore SetLastLiveCommit: mkdir: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.tmpDir, lastLiveCommitFile), []byte(commit+"\n"), 0o644); err != nil {
+		return fmt.Errorf("snapstore SetLastLiveCommit: %w", err)
+	}
+	return nil
+}
+
 // Files lists the dump filenames stored for a branch (for diagnostics
 // / `w17 stack` status output). Empty when the branch has no snapshot.
 func (s *Store) Files(branch string) ([]string, error) {

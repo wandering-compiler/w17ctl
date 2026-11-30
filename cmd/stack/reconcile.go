@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -224,6 +225,16 @@ func remoteComposeCtl(r remotecompose.Runner) composeCtl {
 	}
 }
 
+// gitHeadCommitFn names the commit HEAD is at in the project, or "" outside a
+// repository or before the first commit. Indirected for tests.
+var gitHeadCommitFn = func(root string) string {
+	out, err := exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func buildReconcileDeps(root string, cc composeCtl, currentBranch func() string, currentBytes []byte, applierFor migrate.ApplierFor, specs []factory.TargetSpec, console string) (reconcile.Deps, error) {
 	if cc.listServices == nil || cc.stop == nil || cc.start == nil {
 		cc = localComposeCtl(root)
@@ -260,10 +271,13 @@ func buildReconcileDeps(root string, cc composeCtl, currentBranch func() string,
 	logf := func(format string, args ...any) { fmt.Fprintf(core.Stdout, format+"\n", args...) }
 
 	return reconcile.Deps{
-		CurrentBranch: currentBranch,
-		LastLive:      st.LastLive,
-		SetLastLive:   st.SetLastLive,
-		HasSnapshot:   st.Has,
+		CurrentBranch:     currentBranch,
+		LastLive:          st.LastLive,
+		SetLastLive:       st.SetLastLive,
+		HasSnapshot:       st.Has,
+		CurrentCommit:     func() string { return gitHeadCommitFn(root) },
+		LastLiveCommit:    st.LastLiveCommit,
+		SetLastLiveCommit: st.SetLastLiveCommit,
 		// quiesced records what Quiesce actually stopped, so Resume can put
 		// back exactly that and nothing else.
 		Quiesce: func(context.Context) error {

@@ -320,7 +320,11 @@ func (s *Snapshotter) StoreObjects(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// Restore replays a stream through the same container.
+// Restore replays a stream through the same container. For Postgres it is the
+// host route's restore (sdk migrate): the database is emptied first
+// (migrate.RestorePreambleSQLPostgres) and the dump replayed in the same
+// transaction, so the store becomes exactly the snapshot, whatever branch built
+// it, and a restore that fails changes nothing.
 func (s *Snapshotter) Restore(ctx context.Context, r io.Reader) error {
 	var args, env []string
 	switch s.dialect {
@@ -333,7 +337,9 @@ func (s *Snapshotter) Restore(ctx context.Context, r io.Reader) error {
 		args = append([]string{s.restoreBin}, mflags...)
 		args = append(args, db)
 	default:
-		args = []string{s.restoreBin, "--quiet", "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "--dbname=" + s.dsn}
+		args = []string{s.restoreBin, "--quiet", "--no-psqlrc", "-v", "ON_ERROR_STOP=1",
+			"--single-transaction", "--dbname=" + s.dsn}
+		r = io.MultiReader(strings.NewReader(migrate.RestorePreambleSQLPostgres), r)
 	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "docker", append(s.execArgs(env), args...)...)

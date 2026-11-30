@@ -18,7 +18,8 @@ import (
 // caller's.
 func ProjectSources(root string) Sources {
 	return Sources{
-		SdkCurrent: ProjectSdkVersion(root),
+		SdkCurrent:  ProjectSdkVersion(root),
+		CodegenLine: codegen.ProjectCodegenLine(root),
 		SdkLatest: func() (string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
