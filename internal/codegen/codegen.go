@@ -250,12 +250,14 @@ func containedJoin(root, rel string) (string, error) {
 	return dst, nil
 }
 
-// readE2eInputs gathers the project's current on-disk e2e tree under
-// `<root>/<e2eDir>/` as upload payload — the hand-written stress presets + the
-// existing test skeletons the server-side e2e generator reads to build the
-// e2erunner (it stages only protos otherwise → a harness-less runner that
-// won't compile). Relative paths are project-root-relative (where the server
-// stages them). Best-effort: a missing tree yields nothing (no e2e surface).
+// readE2eInputs gathers the project's e2e specs under `<root>/<e2eDir>/` as
+// upload payload: the declarative YAML (tests, stress presets, auth,
+// fixtures, checks) the server-side e2e generator bakes into the e2erunner
+// (it stages only protos otherwise → a harness-less runner that won't
+// compile). Only `.yaml`/`.yml` goes: the generator reads nothing else, and a
+// script or a Go file someone keeps beside the specs is code, which never
+// leaves this machine. Relative paths are project-root-relative (where the
+// server stages them). Best-effort: a missing tree yields nothing.
 func readE2eInputs(root, e2eDir string) []*codegenpb.ProtoFile {
 	if e2eDir == "" {
 		return nil
@@ -264,6 +266,9 @@ func readE2eInputs(root, e2eDir string) []*codegenpb.ProtoFile {
 	var out []*codegenpb.ProtoFile
 	_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
+			return nil
+		}
+		if ext := strings.ToLower(filepath.Ext(path)); ext != ".yaml" && ext != ".yml" {
 			return nil
 		}
 		body, rerr := os.ReadFile(path)
@@ -434,6 +439,10 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	// freshly harvested scaffolds (translator msgstrs survive) and bakes the
 	// result into i18n.ts. The .po merge thus runs server-side now.
 	existingPo := readExistingPo(root, languagesDir)
+	// The hand-written Go never leaves this machine: what goes is its
+	// projection (readGenGoFiles), and the sentences it could not read are
+	// warned about here.
+	genFiles, genWarnings := readGenGoFiles(root, genDir)
 
 	w17Path, err := core.CoDevPath(root)
 	if err != nil {
@@ -467,7 +476,7 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 			DockerfilesListed: true,
 		},
 		files:          files,
-		genFiles:       readGenGoFiles(root, genDir),
+		genFiles:       genFiles,
 		retries:        retries,
 		out:            core.Stdout,
 		root:           root,
@@ -483,7 +492,7 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 		// unpublished method). Dropping them here would send the developer
 		// to chase the downstream error while hiding the line that fixes it.
 		if res != nil {
-			printCodegenWarnings(core.Stdout, res.warnings)
+			printCodegenWarnings(core.Stdout, append(genWarnings, res.warnings...))
 		}
 		return runErr
 	}
@@ -501,6 +510,7 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	}
 	deletes := res.deletes
 	warnings := res.placementWarnings
+	warnings = append(warnings, genWarnings...)
 	warnings = append(warnings, res.warnings...)
 	sdkReqs := res.sdkReqs
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
+	"github.com/wandering-compiler/sdk/go/tooling/goprojection"
 	"github.com/wandering-compiler/sdk/go/tooling/pathguard"
 
 	"github.com/wandering-compiler/w17ctl/internal/gofmtc"
@@ -232,7 +233,7 @@ func GuideViaConsole(root, console string) error {
 	if err != nil {
 		return err
 	}
-	_, err = core.RecvGeneratedFiles(stream, generatedFileWriter(root, true))
+	_, err = core.RecvGeneratedFiles(stream, specsWriter(root, true))
 	return err
 }
 
@@ -254,23 +255,64 @@ func refreshPlatformSpecs(cl core.CodegenConsole, root string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return core.RecvGeneratedFiles(stream, generatedFileWriter(root, false))
+	return core.RecvGeneratedFiles(stream, specsWriter(root, false))
 }
 
-// readGenGoFiles gathers the HAND-WRITTEN Go files of the module at
-// `<root>/<genDir>` (tests excluded) as upload payload: the console derives
-// the project map's grpc-client edges from them, harvests their user-facing
-// sentences, and refuses an import of another domain's tier client. That
-// last one is why the walk is the whole module and not `domains/` alone: a
-// helper elsewhere (`internal/x` importing another domain's storage client),
-// imported by a domain's handler, crossed the boundary unseen. The generated
-// tree (`<genDir>/gen`, and any file carrying the "Code generated … DO NOT
-// EDIT." header), vendor/, testdata/ and dot directories stay out.
-// Best-effort: a missing tree yields nil. Filenames are
-// project-root-relative (the server stages them at that path).
-func readGenGoFiles(root, genDir string) []*codegenpb.ProtoFile {
+// specsDir is the only directory the platform reference is written into.
+const specsDir = "w17/specs/"
+
+// specsWriter writes the platform reference the Guide RPC streams, and
+// nothing else.
+//
+// `w17ctl guide` runs before `init`, in whatever directory the person is in,
+// so root can be their home directory. A path the console names is therefore
+// held to w17/specs/ under root: a compromised console cannot write
+// ~/.bashrc, a .git/ hook or an executable. The reference is Markdown and
+// JSON, so every file is 0644, and a w17/ or w17/specs/ that is a symbolic
+// link is refused rather than followed out of root.
+func specsWriter(root string, announce bool) func(*codegenpb.GeneratedFile) error {
+	write := generatedFileWriter(root, announce)
+	return func(f *codegenpb.GeneratedFile) error {
+		rel := filepath.ToSlash(filepath.Clean(f.GetRelativePath()))
+		if !strings.HasPrefix(rel, specsDir) || filepath.Ext(rel) == ".sh" {
+			return fmt.Errorf("the console sent %q for the platform reference, which is written only under %s", f.GetRelativePath(), specsDir)
+		}
+		if _, err := containedJoin(root, rel); err != nil {
+			return err
+		}
+		for _, p := range []string{"w17", "w17/specs", rel} {
+			if fi, err := os.Lstat(filepath.Join(root, p)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%s is a symbolic link; the platform reference is not written through it", p)
+			}
+		}
+		return write(f)
+	}
+}
+
+// readGenGoFiles reads the HAND-WRITTEN Go files of the module at
+// `<root>/<genDir>` (tests excluded) and returns their PROJECTIONS
+// (sdk tooling/goprojection), never the files.
+//
+// The console derives four facts from a project's hand-written Go: the
+// sentences it raises (translation catalogs), its imports (the refusal of an
+// import of another domain's tier client, followed through helper packages
+// anywhere in the module, which is why the walk is the whole module), the
+// generated gRPC clients it calls (the project map's edges), and which
+// packages serve gRPC on which listen variable (the infra render). A
+// projection is a Go file at the same path holding exactly those: the
+// package clause, every import at its own line, the client and NewServer
+// selectors, the *_LISTEN_ADDR literals and the sentences. Every console
+// engine reads it with the readers it reads the file with. The code itself
+// (function bodies, types, every other literal, comments) stays here.
+//
+// The second result is the sentences the extraction could not read (not a
+// constant), which only this machine can now see. The generated tree
+// (`<genDir>/gen`, and any file carrying the "Code generated … DO NOT EDIT."
+// header), vendor/, testdata/ and dot directories stay out. Best-effort: a
+// missing tree yields nil. Paths are project-root-relative.
+func readGenGoFiles(root, genDir string) ([]*codegenpb.ProtoFile, []string) {
 	base := filepath.Join(root, genDir)
-	var out []*codegenpb.ProtoFile
+	var files []goprojection.File
 	_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -294,10 +336,18 @@ func readGenGoFiles(root, genDir string) []*codegenpb.ProtoFile {
 		if rerr != nil {
 			return nil
 		}
-		out = append(out, &codegenpb.ProtoFile{Filename: filepath.ToSlash(rel), Contents: body})
+		files = append(files, goprojection.File{Path: filepath.ToSlash(rel), Contents: body})
 		return nil
 	})
-	return out
+	if len(files) == 0 {
+		return nil, nil
+	}
+	pr := goprojection.Project(files)
+	out := make([]*codegenpb.ProtoFile, 0, len(pr.Files))
+	for _, f := range pr.Files {
+		out = append(out, &codegenpb.ProtoFile{Filename: f.Path, Contents: f.Contents})
+	}
+	return out, pr.Warnings
 }
 
 // readDockerfiles lists the project's own Dockerfiles, project-root-relative

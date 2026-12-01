@@ -74,6 +74,21 @@ need() { command -v "$1" >/dev/null 2>&1 || { echo "install.sh: needs $1" >&2; e
 # what it downloads came from the release it verified against.
 CURL="curl -fsSL --proto =https --tlsv1.2"
 
+# fetch URL FILE downloads a release file, trying up to five times: GitHub's
+# release download fails now and then on its own (an HTTP 618 for a second),
+# and one such answer used to fail the whole install — and every CI job that
+# runs it. A loop rather than curl's --retry-all-errors, which an older curl
+# does not know. What arrives is still checked against SHA256SUMS below.
+fetch() {
+	n=1
+	until $CURL "$1" -o "$2"; do
+		[ "$n" -lt 5 ] || { echo "install.sh: could not download $1" >&2; exit 1; }
+		echo "install.sh: download failed, retrying ($n/4)" >&2
+		n=$((n + 1))
+		sleep $((n * 2))
+	done
+}
+
 need curl
 need tar
 
@@ -177,8 +192,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "install.sh: fetching $asset ($VERSION)" >&2
-$CURL "$base/$asset"     -o "$tmp/$asset"
-$CURL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"
+fetch "$base/$asset"     "$tmp/$asset"
+fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
 
 # Verify. Not optional and not skippable by a flag: an installer with a
 # --no-verify switch is an installer that gets run with it.

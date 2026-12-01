@@ -36,6 +36,7 @@ type ResetCmd struct {
 	By              string   `name:"by" placeholder:"ACTOR" help:"Actor stamp (checkpoint user_id). Empty = local OS user."`
 	CompilerVersion string   `name:"compiler-version" placeholder:"VER" default:"dev" help:"Compiler version pinned into the adopted checkpoint."`
 	KeepData        bool     `name:"keep-data" help:"Skip the volume wipe (down --keep-volumes) — only re-adopt the checkpoint against the existing stores. Use when the stores are fine but the checkpoint drifted."`
+	Yes             bool     `name:"yes" help:"Wipe the volumes without asking. Without it a terminal asks for the project name, and a run without a terminal is refused."`
 }
 
 func (c *ResetCmd) Run() error {
@@ -55,7 +56,7 @@ func (c *ResetCmd) Run() error {
 		// the checkpoint on the CONSOLE (not the project DB), so it is
 		// mode-agnostic.
 		fmt.Fprintln(core.Stdout, "stack reset: wiping stores (compose down -v)…")
-		if err := (&DownCmd{}).Run(); err != nil {
+		if err := (&DownCmd{Yes: c.Yes}).Run(); err != nil {
 			return fmt.Errorf("stack reset: down -v: %w", err)
 		}
 		// 2. Bring the stack back up — a fresh volume re-applies db/init (the

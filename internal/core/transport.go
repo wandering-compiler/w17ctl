@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	_ "embed"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -12,6 +13,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+
+	"github.com/wandering-compiler/sdk/go/tooling/devhost"
 )
 
 // w17ctl ALWAYS dials the console over TLS. A real console is reached over a
@@ -141,12 +144,20 @@ func CheckConsoleAddr(addr string) error {
 // consoleTLSConfig builds the client tls.Config for a dial to addr. Default is
 // verify-against-system-roots; a loopback target additionally trusts the
 // compiled-in dev CA (see the package note). W17_CONSOLE_TLS_SKIP_VERIFY=true
-// is the last-resort DEV escape hatch.
+// is the last-resort DEV escape hatch, for a development host only
+// (devhost.IsLocal), and it says so on stderr every time: set in a shell
+// profile or a pipeline, it must not quietly turn off the verification of a
+// production console. For any other host it is ignored, and says that too.
 func consoleTLSConfig(getenv func(string) string, addr string) *tls.Config {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if strings.EqualFold(getenv("W17_CONSOLE_TLS_SKIP_VERIFY"), "true") {
-		cfg.InsecureSkipVerify = true //nolint:gosec // G402: explicit DEV escape hatch, gated behind a named env knob; default verifies against system roots.
-		return cfg
+		if devhost.IsLocal(addr) {
+			_, _ = fmt.Fprintf(skipVerifyWarn, "warning: W17_CONSOLE_TLS_SKIP_VERIFY=true: the certificate of %s is not verified\n", addr)
+			cfg.InsecureSkipVerify = true //nolint:gosec // G402: explicit DEV escape hatch behind a named env knob, development hosts only; default verifies against system roots.
+			return cfg
+		}
+		_, _ = fmt.Fprintf(skipVerifyWarn, "warning: W17_CONSOLE_TLS_SKIP_VERIFY=true is ignored for %s: it applies to a development host only "+
+			"(localhost, a private address, a compose service name); the certificate is verified\n", addr)
 	}
 	// Loopback dials add the compiled-in dev CA to the root set so the dev TLS
 	// terminator's self-signed cert verifies with zero env. Scoped to loopback
@@ -156,6 +167,9 @@ func consoleTLSConfig(getenv func(string) string, addr string) *tls.Config {
 	}
 	return cfg
 }
+
+// skipVerifyWarn is where the skip-verify warnings go; the tests replace it.
+var skipVerifyWarn io.Writer = os.Stderr
 
 // loopbackRootPool returns the system roots plus the compiled-in dev CA. It
 // clones the system pool so real certs still verify on a loopback dial; if the

@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"github.com/wandering-compiler/w17ctl/internal/remotecompose"
 
 	"github.com/wandering-compiler/w17ctl/internal/devconfig"
+
+	"golang.org/x/term"
 )
 
 // Project-management verbs folded in from the formerly-generated
@@ -29,7 +32,7 @@ import (
 type Cmd struct {
 	Build   BuildCmd   `cmd:"" help:"SYNC the local dev database to the current proto (diff-apply), and build images on the way. This is how a schema change reaches a local database, empty or not — 'migrate apply' is for deployed environments."`
 	Up      UpCmd      `cmd:"" help:"Bring the local compose stack (or named services) up: docker compose up -d. The stores start first and their schema is synced from the console before the rest starts (--no-sync skips both). Pass --build to rebuild images first; run 'stack build' for dev diff-apply."`
-	Down    DownCmd    `cmd:"" help:"Tear the local compose stack down: docker compose down -v (drops volumes unless --keep-volumes)."`
+	Down    DownCmd    `cmd:"" help:"Tear the compose stack down: docker compose down -v. Dropping the volumes deletes the stack's data, so it asks first (type the project name); --keep-volumes keeps them, --yes drops them without asking (scripts)."`
 	Reset   ResetCmd   `cmd:"" help:"Recover a tangled local dev DB: wipe the stores, re-apply db/init (current schema), and adopt it as the checkpoint baseline so the next 'stack build' is a no-op. The fix for the first-build db/init collision + any wiped-volume/checkpoint drift."`
 	Logs    LogsCmd    `cmd:"" help:"Follow service logs: docker compose logs -f."`
 	Ps      PsCmd      `cmd:"" help:"List the stack's containers: docker compose ps."`
@@ -284,11 +287,36 @@ func (c *UpCmd) runRemote(cfg *devconfig.Config, root, name string, p *devconfig
 	return nil
 }
 
-// DownCmd — tear the local stack down. Drops volumes by default
-// (matches the former manage.sh `down -v`); --keep-volumes preserves data.
+// DownCmd — tear the stack down. Drops volumes by default (matches the
+// former manage.sh `down -v`); --keep-volumes preserves data.
+//
+// Dropping the volumes deletes every database the stack holds, and on a
+// remote target that is a server's data, not a scratch copy. So it is never
+// silent: on a terminal the project's name is typed out first, and without a
+// terminal (a script, an agent) it is refused unless --yes says so.
 type DownCmd struct {
-	KeepVolumes bool `name:"keep-volumes" help:"Keep volume data (omit -v). Default drops volumes — ALL local DB data is lost."`
+	KeepVolumes bool `name:"keep-volumes" help:"Keep volume data (omit -v). Default drops volumes — ALL the stack's data is lost."`
+	Yes         bool `name:"yes" help:"Drop the volumes without asking. Without it a terminal asks for the project name, and a run without a terminal is refused."`
 	modeFlags
+}
+
+// confirmDrop asks before the volumes go; the tests replace it.
+var confirmDrop = confirmDropOnTerminal
+
+func confirmDropOnTerminal(name, where string) error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return fmt.Errorf("stack down drops every volume of %s (%s) — all its data; nothing was done.\n"+
+			"  pass --keep-volumes to keep the data, or --yes to drop it without asking", name, where)
+	}
+	fmt.Fprintf(core.Stdout, "stack down drops every volume of %s (%s) — all its data.\ntype the project name (%s) to continue: ", name, where, name)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return fmt.Errorf("stack down: reading the confirmation: %w — nothing was done", err)
+	}
+	if strings.TrimSpace(line) != name {
+		return fmt.Errorf("stack down: %q is not %q — nothing was done", strings.TrimSpace(line), name)
+	}
+	return nil
 }
 
 func (c *DownCmd) Run() error {
@@ -313,6 +341,11 @@ func (c *DownCmd) Run() error {
 		if err != nil {
 			return err
 		}
+		if !c.KeepVolumes && !c.Yes {
+			if err := confirmDrop(name, "the REMOTE stack"); err != nil {
+				return err
+			}
+		}
 		// Tear the remote stack down first, then always drop the tunnels
 		// (even if compose errored — a half-open tunnel is worse).
 		cerr := remotecompose.Run(tgt.Runner, nil, args...)
@@ -320,6 +353,15 @@ func (c *DownCmd) Run() error {
 			cerr = terr
 		}
 		return cerr
+	}
+	if !c.KeepVolumes && !c.Yes {
+		name, err := projectNameFromLock(root)
+		if err != nil {
+			name = filepath.Base(root)
+		}
+		if err := confirmDrop(name, "the local stack"); err != nil {
+			return err
+		}
 	}
 	return docker.RunComposeFn(root, append(docker.FileArgs(root), args...)...)
 }

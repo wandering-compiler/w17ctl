@@ -157,10 +157,33 @@ backend), reached over a gRPC API. w17ctl's whole job is three things:
 
 So when a command "generates code" or "plans a migration", w17ctl is **uploading
 your inputs and applying what the console sends back** — it never compiles
-anything itself. Your `.proto` files are therefore uploaded to the console, and
-the console keeps them: they are the schema history migrations are planned
-from. This is why the client is small, publishable, and safe to run in
-CI: it can't produce a broken or forged artifact, only apply a console-signed one.
+anything itself. This is why the client is small, publishable, and safe to run
+in CI: it can't produce a broken or forged artifact, only apply a console-signed one.
+
+### What leaves your machine
+
+Only the inputs the compiler needs, never your code:
+
+| Sent | Why |
+|---|---|
+| your `.proto` files and `w17/lock.yaml` | the contract the console compiles; it keeps the protos, they are the schema history migrations are planned from |
+| the fixtures, on `push` | the seed data the console stores with the schema |
+| your translation catalogs (`.po`) | merged with the sentences of this run, so a translator's work survives, and baked into the generated clients and admin |
+| your e2e specs (`*.yaml` under the e2e directory, nothing else) | the declarative tests and stress presets the e2e runner is built from |
+| a **projection** of each hand-written Go file | see below |
+| the paths of your Dockerfiles, your `w17/infra.yaml`, the `go.mod` module and versions | what the infra render and the generated bundles build from |
+
+A projection is a Go file at the same path that keeps only what the console
+reads out of your hand-written Go: the package clause, the imports (each at its
+own line, so a refusal names your line), the names of the generated gRPC clients
+and of `grpc.NewServer` it uses, its `*_LISTEN_ADDR` names, and the sentences it
+raises to users (for the translation catalogs). Function bodies, types, every
+other literal and every comment stay on your machine. The sentences are found
+here (`sdk/go/tooling/i18nextract`), and one that is not a constant is warned
+about here.
+
+Nothing else is read: no Python, TypeScript or Rust source, no tests, no
+frontend code, no secrets file.
 
 w17ctl finds your project by walking parent directories to the nearest one
 holding `w17/`, so you can run it from anywhere inside the tree.
@@ -184,6 +207,12 @@ that `w17ctl login localhost:…` can verify your local dev terminator with no
 environment set up. It grants nothing against a remote console: a dial to
 anything but loopback goes through the system trust store like any other TLS
 client.
+
+`W17_CONSOLE_TLS_SKIP_VERIFY=true` turns verification off for a development
+host only (localhost, a private address, a compose service name, a name under
+`.local`/`.internal`/`.test`), and prints a warning each time. For any other
+host it is ignored, with a warning that says so: it cannot turn off the
+verification of a production console.
 
 ---
 
@@ -359,7 +388,7 @@ Docker + local project ergonomics. This is where w17ctl drives compose.
 
 | Command | What it does · under the hood |
 |---|---|
-| `stack <cmd>` | Local docker-compose lifecycle: `build` / `up` / `down` / `logs` / `ps` / `restart`. `build` SYNCS the stores to your protos — it reads what each database holds, the console plans the difference, the client applies it; `--no-build` does only that. `up` runs the same sync after starting the containers (`--no-sync` to skip). A sync that would DROP a table or column, or RETYPE one, is refused with the list: `--lossy=apply` does it, `--lossy=snapshot` keeps a copy first (dumped inside the store's container when this machine has no `pg_dump`). Injects the project's unique host ports from `~/.w17/config.yaml`. |
+| `stack <cmd>` | Local docker-compose lifecycle: `build` / `up` / `down` / `logs` / `ps` / `restart`. `down` drops the stack's volumes (its data, on a remote target the server's): it asks for the project name first, and without a terminal it is refused unless `--yes`; `--keep-volumes` keeps the data. `build` SYNCS the stores to your protos — it reads what each database holds, the console plans the difference, the client applies it; `--no-build` does only that. `up` runs the same sync after starting the containers (`--no-sync` to skip). A sync that would DROP a table or column, or RETYPE one, is refused with the list: `--lossy=apply` does it, `--lossy=snapshot` keeps a copy first (dumped inside the store's container when this machine has no `pg_dump`). Injects the project's unique host ports from `~/.w17/config.yaml`. |
 | `project <cmd>` | Dev-machine project registry: `list` / `import` / `remove` / `ports` / `ps` + run presets. Keeps **unique host ports across all installed projects** (no env-file juggling) in `~/.w17/config.yaml`. |
 | `db snapshot <cmd>` | Local dev DB snapshots scoped to the current initiative: `db snapshot save` / `list` / `activate` / `delete`. Branch-scoped checkpoints for fast switching. |
 | `test` | Run the generated e2e suite against a throwaway stack of its own: brings the project's compose up under a unique project name with dynamic host ports, syncs the stores, runs the suite as an external HTTP/MCP client, and tears the stack down (`--keep` leaves it running for debugging). |
