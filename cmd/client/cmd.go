@@ -47,7 +47,10 @@ type config struct {
 	// credential / destination with each call.
 	PerCallCredential  bool `yaml:"per_call_credential"`
 	PerCallDestination bool `yaml:"per_call_destination"`
-	Mail               bool `yaml:"mail"`
+	// CredentialPathParam: the per-call credential travels in this path
+	// parameter (--per-call-credential-in-path).
+	CredentialPathParam string `yaml:"credential_path_param"`
+	Mail                bool   `yaml:"mail"`
 }
 
 const configFile = "client.yaml"

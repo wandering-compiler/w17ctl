@@ -19,6 +19,9 @@ type UpdateCmd struct {
 	// form clears it.
 	PerCallCredential  *bool `name:"per-call-credential" negatable:"" help:"Set (or, as --no-per-call-credential, clear) that the credential comes with each call. Default: as recorded."`
 	PerCallDestination *bool `name:"per-call-destination" negatable:"" help:"Set (or clear) that the destination comes with each call. Default: as recorded."`
+	// PerCallCredentialInPath sets the path parameter; "" keeps the
+	// recorded one, and --no-per-call-credential clears it with the rest.
+	PerCallCredentialInPath string `name:"per-call-credential-in-path" placeholder:"PARAM" help:"Set the path parameter the per-call credential travels in (implies --per-call-credential). Default: as recorded."`
 }
 
 func (c *UpdateCmd) Run() error {
@@ -55,6 +58,12 @@ func (c *UpdateCmd) Run() error {
 	if c.PerCallDestination != nil {
 		perCallDest = *c.PerCallDestination
 	}
+	credPath := cfg.CredentialPathParam
+	if c.PerCallCredentialInPath != "" {
+		credPath, perCallCred = c.PerCallCredentialInPath, true
+	} else if !perCallCred {
+		credPath = ""
+	}
 	// A recorded source is relative to the project root; one passed with
 	// --source to the directory it was typed in.
 	base := p.root
@@ -76,6 +85,7 @@ func (c *UpdateCmd) Run() error {
 	resp, err := generate(cl, p, &codegenpb.GenerateEgressClientRequest{
 		Lock: p.lock, Source: recorded, Name: c.Name, Endpoints: endpoints, Operations: operations, Idempotent: idempotent,
 		PerCallCredential: perCallCred, PerCallDestination: perCallDest,
+		CredentialPathParam: credPath,
 	}, doc, true)
 	if err != nil {
 		return fmt.Errorf("client update: %w", err)
@@ -87,7 +97,7 @@ func (c *UpdateCmd) Run() error {
 // updateMail regenerates a mail client: nothing to fetch, nothing to
 // select — it re-signs against this project and this platform.
 func (c *UpdateCmd) updateMail(p *project) error {
-	if c.Source != "" || len(c.Endpoint)+len(c.Operation)+len(c.Idempotent) > 0 || c.PerCallCredential != nil || c.PerCallDestination != nil {
+	if c.Source != "" || len(c.Endpoint)+len(c.Operation)+len(c.Idempotent) > 0 || c.PerCallCredential != nil || c.PerCallDestination != nil || c.PerCallCredentialInPath != "" {
 		return fmt.Errorf("client update: %s is a mail client: it has no document to fetch and nothing to select", c.Name)
 	}
 	cl, conn, err := dial(c.Console)

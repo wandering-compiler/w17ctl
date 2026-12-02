@@ -128,6 +128,32 @@ describe("refOptions", () => {
     expect(narrow(all, roleRef, undefined)).toEqual([]);
   });
 
+  it("offers a value shared by two parents under each of them", () => {
+    const shared = [
+      { product: "fin", key: "client", name: "Client" },
+      { product: "fin", key: "operator", name: "Operator" },
+      { product: "fin", key: "advisor", name: "Advisor" },
+      { product: "crm", key: "client", name: "Client" },
+      { product: "crm", key: "operator", name: "Operator" },
+      { product: "crm", key: "integration", name: "Integration" },
+    ];
+    const all = refOptions(shared, roleRef, spec);
+    expect(narrow(all, roleRef, "crm").map((o) => o.value)).toEqual([
+      "client",
+      "operator",
+      "integration",
+    ]);
+    expect(narrow(all, roleRef, "fin").map((o) => o.value)).toEqual([
+      "client",
+      "operator",
+      "advisor",
+    ]);
+    // Without depends_on a value is still offered once.
+    expect(
+      refOptions(shared, { ...roleRef, depends_on: undefined }, spec).map((o) => o.value),
+    ).toEqual(["client", "operator", "advisor", "integration"]);
+  });
+
   it("asks a searchable page with the typed text on its search fields", () => {
     expect(refListURL(orgsPage, "acm")).toBe("/admin/api/list/Organizations?q=acm");
     expect(refListURL(rolesPage, "ignored")).toBe("/admin/api/list/ProductRoles");

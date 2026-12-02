@@ -64,19 +64,25 @@ export interface RefOption {
 
 // refOptions turns the target page's rows into options: one per value (a page
 // listing roles names each product many times), labelled by the ref's title,
-// else the target model's title template, else the value itself.
+// else the target model's title template, else the value itself. A ref that
+// depends_on another field keeps one option per (parent, value): the same
+// value under two parents (a role key two products both define) is offered
+// under each, not only under the first row's parent.
 export function refOptions(rows: Row[], ref: AdminFieldRefSpec, spec: AdminSpec): RefOption[] {
   const target = spec.pages?.[ref.page];
   const template = ref.title || (target ? spec.title_templates?.[target.model] : undefined) || "";
+  const perParent = Boolean(ref.depends_on && ref.parent);
   const seen = new Set<string>();
   const out: RefOption[] = [];
   for (const row of rows) {
     const wire = getPath(row, ref.value);
     const value = token(wire);
-    if (value == null || seen.has(value)) continue;
-    seen.add(value);
-    const label = (template ? formatTitle(template, row).trim() : "") || value;
+    if (value == null) continue;
     const parent = ref.parent ? token(getPath(row, ref.parent)) : null;
+    const key = perParent ? JSON.stringify([parent, value]) : value;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = (template ? formatTitle(template, row).trim() : "") || value;
     out.push({ value, label, wire, parent });
   }
   return out;

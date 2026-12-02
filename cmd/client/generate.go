@@ -24,16 +24,17 @@ import (
 
 // GenerateCmd is `w17ctl client generate`.
 type GenerateCmd struct {
-	Source             string   `arg:"" optional:"" help:"The OpenAPI document (JSON or YAML) or the WSDL of a SOAP service: an http(s) URL, or a path to a file. None with --mail."`
-	Name               string   `name:"name" help:"The client's name (snake_case). Default: derived from the source — the organisation in the host name, or the directory of the file."`
-	Endpoint           []string `name:"endpoint" help:"An operation to include, as its request line: \"GET /users/{id}\" (path as the document writes it; * for any method; a trailing /* for a subtree). Repeatable."`
-	Operation          []string `name:"operation" help:"An operation to include, by its operationId (a WSDL: by its operation name). Repeatable."`
-	Idempotent         []string `name:"idempotent" help:"A SOAP operation that only reads and may be repeated: it is retried on a 429 or 5xx, as a GET is. A SOAP call is a POST, so none is retried unless named. Repeatable."`
-	Console            string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
-	PerCallCredential  bool     `name:"per-call-credential" help:"The credential comes with each call, not with the deployment (a customer's own token at the upstream): the project's getter takes it as a parameter, and the DSN writes it per_call (?auth=bearer&token=per_call)."`
-	PerCallDestination bool     `name:"per-call-destination" help:"The destination comes with each call (a customer's webhook URL): the getter takes it (egress.To(url)), and the DSN is a policy, dynamic?…, that refuses private, loopback and link-local addresses unless allow= names them."`
-	Mail               bool     `name:"mail" help:"A mail client instead of an API's: no document, one method, Send(w17.MailMessage) — the getter egress.Mail() sends through the SMTP server or the transactional-mail API (Postmark, SendGrid, Mailgun, Resend) its DSN names. --name defaults to mail."`
-	Force              bool     `name:"force" help:"Replace an existing client of the same name. Without it generate refuses one — 'client update' is how an existing client is regenerated."`
+	Source                  string   `arg:"" optional:"" help:"The OpenAPI document (JSON or YAML) or the WSDL of a SOAP service: an http(s) URL, or a path to a file. None with --mail."`
+	Name                    string   `name:"name" help:"The client's name (snake_case). Default: derived from the source — the organisation in the host name, or the directory of the file."`
+	Endpoint                []string `name:"endpoint" help:"An operation to include, as its request line: \"GET /users/{id}\" (path as the document writes it; * for any method; a trailing /* for a subtree). Repeatable."`
+	Operation               []string `name:"operation" help:"An operation to include, by its operationId (a WSDL: by its operation name). Repeatable."`
+	Idempotent              []string `name:"idempotent" help:"A SOAP operation that only reads and may be repeated: it is retried on a 429 or 5xx, as a GET is. A SOAP call is a POST, so none is retried unless named. Repeatable."`
+	Console                 string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	PerCallCredential       bool     `name:"per-call-credential" help:"The credential comes with each call, not with the deployment (a customer's own token at the upstream): the project's getter takes it as a parameter, and the DSN writes it per_call (?auth=bearer&token=per_call)."`
+	PerCallCredentialInPath string   `name:"per-call-credential-in-path" placeholder:"PARAM" help:"The per-call credential travels in the URL path, as this path parameter (an upstream that takes a customer's token only there: /rest/last/{token}/…). Implies --per-call-credential; the requests leave the parameter out, the getter takes egress.APIKey(key), and the DSN says ?auth=api_key&key=per_call&in=path&key_name=PARAM."`
+	PerCallDestination      bool     `name:"per-call-destination" help:"The destination comes with each call (a customer's webhook URL): the getter takes it (egress.To(url)), and the DSN is a policy, dynamic?…, that refuses private, loopback and link-local addresses unless allow= names them."`
+	Mail                    bool     `name:"mail" help:"A mail client instead of an API's: no document, one method, Send(w17.MailMessage) — the getter egress.Mail() sends through the SMTP server or the transactional-mail API (Postmark, SendGrid, Mailgun, Resend) its DSN names. --name defaults to mail."`
+	Force                   bool     `name:"force" help:"Replace an existing client of the same name. Without it generate refuses one — 'client update' is how an existing client is regenerated."`
 }
 
 func (c *GenerateCmd) Run() error {
@@ -67,6 +68,9 @@ func (c *GenerateCmd) Run() error {
 			return fmt.Errorf("client generate: %w", err)
 		}
 	}
+	if c.PerCallCredentialInPath != "" {
+		c.PerCallCredential = true
+	}
 	if c.Mail || c.PerCallCredential || c.PerCallDestination {
 		// The console writes these clients' proto whatever the project's
 		// engine, but only an engine from 0.2 compiles it (w17/mail.proto,
@@ -87,6 +91,7 @@ func (c *GenerateCmd) Run() error {
 	resp, err := generate(cl, p, &codegenpb.GenerateEgressClientRequest{
 		Lock: p.lock, Source: source, Name: c.Name, Endpoints: c.Endpoint, Operations: c.Operation, Idempotent: c.Idempotent,
 		PerCallCredential: c.PerCallCredential, PerCallDestination: c.PerCallDestination, Mail: c.Mail,
+		CredentialPathParam: c.PerCallCredentialInPath,
 	}, doc, c.Force)
 	if err != nil {
 		return fmt.Errorf("client generate: %w", err)
@@ -109,8 +114,8 @@ func (c *GenerateCmd) checkMail() error {
 		return errors.New("--mail takes no document: a mail client has one method, Send")
 	case len(c.Endpoint)+len(c.Operation)+len(c.Idempotent) > 0:
 		return errors.New("--endpoint, --operation and --idempotent select an API's operations; a mail client has one, Send")
-	case c.PerCallCredential || c.PerCallDestination:
-		return errors.New("a mail client's server and credential come from its DSN: --per-call-credential and --per-call-destination do not apply")
+	case c.PerCallCredential || c.PerCallDestination || c.PerCallCredentialInPath != "":
+		return errors.New("a mail client's server and credential come from its DSN: --per-call-credential, --per-call-credential-in-path and --per-call-destination do not apply")
 	}
 	return nil
 }
@@ -290,6 +295,9 @@ func generate(cl egressConsole, p *project, head *codegenpb.GenerateEgressClient
 			return nil, err
 		}
 		if len(resp.GetMissingImports()) == 0 {
+			if err := checkHonoured(head, resp); err != nil {
+				return nil, err
+			}
 			if err := write(p, resp, doc, replace); err != nil {
 				return nil, err
 			}
@@ -449,4 +457,21 @@ func diffSnapshots(before, after map[string][]byte) []string {
 	}
 	sort.Strings(changed)
 	return changed
+}
+
+// checkHonoured refuses an answer that ignored the credential's path
+// parameter: a console older than the option generates the parameter as an
+// ordinary request field, so the key would ride in the request — written,
+// logged — instead of as a credential. Nothing is written then.
+func checkHonoured(head *codegenpb.GenerateEgressClientRequest, resp *codegenpb.GenerateEgressClientResponse) error {
+	param := head.GetCredentialPathParam()
+	if param == "" {
+		return nil
+	}
+	for _, f := range resp.GetFiles() {
+		if strings.HasSuffix(f.GetRelativePath(), ".proto") && bytes.Contains(f.GetContents(), []byte("credential_path_param:")) {
+			return nil
+		}
+	}
+	return fmt.Errorf("--per-call-credential-in-path %s: the console does not support it yet (it would generate {%s} as a request field); nothing was written", param, param)
 }
