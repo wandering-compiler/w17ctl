@@ -57,15 +57,20 @@ async function readProof(raw: string): Promise<Proof> {
   const [h, p, s] = raw.split(".");
   const header = JSON.parse(dec.decode(base64urlDecode(h))) as Proof["header"];
   const claims = JSON.parse(dec.decode(base64urlDecode(p))) as Proof["claims"];
+  // A new device key is Ed25519 (EdDSA); a P-256 one (ES256) is what a
+  // browser without Ed25519 makes. The alg must match the key.
+  const ed = header.alg === "EdDSA";
+  if (ed ? header.jwk.kty !== "OKP" : header.alg !== "ES256" || header.jwk.kty !== "EC")
+    throw new Error(`proof alg ${header.alg} does not match its ${header.jwk.kty} key`);
   const pub = await crypto.subtle.importKey(
     "jwk",
     header.jwk,
-    { name: "ECDSA", namedCurve: "P-256" },
+    ed ? { name: "Ed25519" } : { name: "ECDSA", namedCurve: "P-256" },
     false,
     ["verify"],
   );
   const ok = await crypto.subtle.verify(
-    { name: "ECDSA", hash: "SHA-256" },
+    ed ? { name: "Ed25519" } : { name: "ECDSA", hash: "SHA-256" },
     pub,
     new Uint8Array(base64urlDecode(s)),
     new TextEncoder().encode(`${h}.${p}`),

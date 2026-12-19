@@ -35,7 +35,7 @@ func displaySnapshot(id string) string {
 // reports the same verdict first, so trunk does not move on a merge the
 // console would refuse to deploy.
 type Cmd struct {
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
 
 	Open    OpenCmd    `cmd:"" help:"Open a review on the current branch's initiative (diff vs trunk)."`
 	Show    ShowCmd    `cmd:"" help:"Show a review: its semantic diff (compat) + approvals + status."`
@@ -46,7 +46,7 @@ type Cmd struct {
 // --- open ---------------------------------------------------------
 
 type OpenCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name    string `name:"name" placeholder:"NAME" help:"Initiative name. Empty = current git branch."`
 	By      string `name:"by" placeholder:"ACTOR" help:"Author actor. Empty = local OS user."`
 }
@@ -101,7 +101,7 @@ func (c *OpenCmd) Run(parent *Cmd) error {
 // --- show ---------------------------------------------------------
 
 type ShowCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	ID      string `name:"id" placeholder:"REVIEW" help:"Review id. Empty = latest review on the current branch."`
 	Mode    string `name:"mode" placeholder:"dev|prod" default:"dev" help:"Mode for the gate readout."`
 }
@@ -155,7 +155,7 @@ func (c *ShowCmd) Run(parent *Cmd) error {
 // --- approve ------------------------------------------------------
 
 type ApproveCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	ID      string `name:"id" placeholder:"REVIEW" help:"Review id. Empty = latest review on the current branch."`
 	By      string `name:"by" placeholder:"ACTOR" help:"Approver actor. Empty = local OS user (v1 self-approval)."`
 }
@@ -218,7 +218,7 @@ func (c *ApproveCmd) Run(parent *Cmd) error {
 // --- merge --------------------------------------------------------
 
 type MergeCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	ID      string `name:"id" placeholder:"REVIEW" help:"Review id. Empty = latest review on the current branch."`
 	Env     string `name:"env" placeholder:"NAME" help:"Target environment. If it is in prod mode, BREAKING changes block the merge; the env's deployed snapshot advances to the merged head."`
 	By      string `name:"by" placeholder:"ACTOR" help:"Actor. Empty = local OS user."`
@@ -305,7 +305,7 @@ func (c *MergeCmd) Run(parent *Cmd) error {
 			return err
 		}
 		if env == nil {
-			return fmt.Errorf("no environment %q (create it with `w17ctl env create`)", c.Env)
+			return fmt.Errorf("no environment %q (add it with `w17ctl env add`)", c.Env)
 		}
 		mode := "dev"
 		if env.GetMode() == reviewpb.Environment_PROD {
@@ -326,7 +326,7 @@ func (c *MergeCmd) Run(parent *Cmd) error {
 		if resp.GetBlocked() {
 			fmt.Fprintf(os.Stderr, "compat gate (%s, env %q):\n", mode, c.Env)
 			_ = compat.RenderReportPB(resp, mode)
-			return fmt.Errorf("merge BLOCKED: BREAKING change against prod env %q — make it backward-compatible first", c.Env)
+			return core.GateFailedf("merge BLOCKED: BREAKING change against prod env %q — make it backward-compatible first", c.Env)
 		}
 	}
 
@@ -411,7 +411,7 @@ func (c *MergeCmd) Run(parent *Cmd) error {
 			if status.Code(err) == codes.FailedPrecondition {
 				// The console's own prod gate: it
 				// classifies every deploy into a prod environment itself.
-				return fmt.Errorf("deploy to env %q: the console refused it — %s; trunk is already advanced, the environment is not", c.Env, status.Convert(err).Message())
+				return core.GateFailedf("deploy to env %q: the console refused it — %s; trunk is already advanced, the environment is not", c.Env, status.Convert(err).Message())
 			}
 			return fmt.Errorf("deploy to env %q: %w", c.Env, err)
 		}

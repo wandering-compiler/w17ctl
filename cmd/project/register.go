@@ -60,7 +60,7 @@ type RegisterCmd struct {
 	Name     string `name:"name" placeholder:"NAME" help:"Register under this name. Empty uses the lock's project name."`
 	Org      string `name:"org" placeholder:"SLUG" help:"Organization to register under. Empty lets the console infer it when you belong to exactly one; with several, it refuses rather than guess."`
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to this project's lock. Rewritten in place with the new project_id, re-signed by the console."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to the console you are logged into, then the compiled-in default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to the console you are logged into, then the compiled-in default."`
 }
 
 func (c *RegisterCmd) Run() error {

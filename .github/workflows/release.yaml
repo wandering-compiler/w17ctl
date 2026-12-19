@@ -19,6 +19,10 @@ on:
 
 permissions:
   contents: write
+  # Build provenance: the attestation below is signed through Sigstore with
+  # this workflow's OIDC identity and stored with GitHub.
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -79,6 +83,21 @@ jobs:
           # installing.
           ( cd dist && sha256sum *.tar.gz > SHA256SUMS )
           cat dist/SHA256SUMS
+
+      # SHA256SUMS sits in the same release as the archives, so whoever can
+      # replace an archive can replace it too. The provenance is signed with
+      # this workflow's identity instead (Sigstore, through GitHub's OIDC
+      # token) and kept outside the release: `gh attestation verify <archive>
+      # --repo wandering-compiler/w17ctl` proves the archive was built here,
+      # from this tag's commit, by this workflow. `install.sh
+      # --verify-provenance` runs exactly that check.
+      - name: Attest build provenance
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:

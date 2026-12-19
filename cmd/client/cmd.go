@@ -31,6 +31,7 @@ type Cmd struct {
 	Update   UpdateCmd   `cmd:"" help:"Regenerate a client from its source: re-fetch the document, regenerate with the recorded selection (or new --endpoint/--operation), and report what changed."`
 	List     ListCmd     `cmd:"" help:"List the project's clients: name, source, selection."`
 	Remove   RemoveCmd   `cmd:"" help:"Delete a client's directory (proto/clients/<name>/)."`
+	Check    CheckCmd    `cmd:"" help:"Check that a deployed environment's clients are configured — DSN, DNS, TLS, the credential accepted — where they run: starts the environment's Check clients workflow (gh) and prints its report. Never in CI; every deploy runs the same checks before traffic moves."`
 }
 
 // config is the part of client.yaml the client reads: what to fetch again,
@@ -51,6 +52,11 @@ type config struct {
 	// parameter (--per-call-credential-in-path).
 	CredentialPathParam string `yaml:"credential_path_param"`
 	Mail                bool   `yaml:"mail"`
+	// Check is the recorded --check and --check-timeout.
+	Check struct {
+		Check   string `yaml:"check"`
+		Timeout string `yaml:"timeout"`
+	} `yaml:"check"`
 }
 
 const configFile = "client.yaml"

@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/localtarget"
 	"github.com/wandering-compiler/w17ctl/internal/lockfile"
+	"github.com/wandering-compiler/w17ctl/internal/pgtarget"
 	applyfetchpb "github.com/wandering-compiler/sdk/go/pb/applyfetch"
+	"github.com/wandering-compiler/sdk/go/tooling/migrate"
 )
 
 // fixtureExecer is the minimal target-store surface the apply step
@@ -69,7 +70,7 @@ type ApplyCmd struct {
 	Group       string `name:"group" placeholder:"GROUP" help:"Fixture group (subdirectory under the domain: fixtures/<domain>/<group>/<name>.json). Empty = the default group (files directly under fixtures/<domain>/). With --name omitted, applies every fixture in this group."`
 	Connection  string `name:"connection" placeholder:"CONN" required:"" help:"Target connection name. For a LOCAL dev store the DSN is auto-resolved from the published port + dev credentials (zero-config, same as 'stack build'); set W17_TARGET_<CONN_UPPER> (hyphens → underscores) only to override with a REMOTE/prod DSN, which stays env-only so the secret never leaks into a flag."`
 	LockPath    string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console     string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console FixtureFetch service. Optional — falls back to the console you are logged into (w17ctl login), then the binary's compile-time default."`
+	Console     string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console FixtureFetch service. Optional — falls back to the console you are logged into (w17ctl login), then the binary's compile-time default."`
 	FixturesDir string `name:"fixtures-dir" default:"fixtures" placeholder:"DIR" help:"Working-tree fixtures directory, compared against the registry copy before rendering. A fixture present here and different there is refused (see --allow-stale) — the registry is what gets rendered, so a stale one produces confident, wrong output."`
 	AllowStale  bool   `name:"allow-stale" help:"Render the registry's copy even when the working tree disagrees with it."`
 	Out         string `name:"out" placeholder:"PATH" help:"Write the seed as plain SQL to PATH ('-' for stdout) INSTEAD of applying it. No target store is dialled and --connection needs no reachable DSN, so this works for a database that does not exist yet — a db/init/*.sql for an ephemeral e2e Postgres, which is seeded only from that directory and has no stable DSN to apply against."`
@@ -300,13 +301,19 @@ func (c *ApplyCmd) execSeed(ctx context.Context, dsn string, stmts []*applyfetch
 	if err != nil {
 		return fmt.Errorf("begin tx on %s: %w", c.Connection, err)
 	}
+	if err := tx.Exec(ctx, pgtarget.SeedLockTimeoutSQL()); err != nil {
+		_ = tx.Rollback(ctx)
+		return fmt.Errorf("fixtures apply: bound the lock wait on %s: %w", c.Connection, err)
+	}
 
 	for i, st := range stmts {
 		args := make([]any, len(st.GetArgs()))
 		for j, a := range st.GetArgs() {
 			args[j] = a.AsInterface()
 		}
-		if err := tx.Exec(ctx, st.GetSql(), args...); err != nil {
+		// A rendered identity-sequence sync runs guarded, so a seed beside a
+		// running application never lowers a sequence below an id it holds.
+		if err := tx.Exec(ctx, migrate.SeedStatementSQL(st.GetSql()), args...); err != nil {
 			_ = tx.Rollback(ctx)
 			return fmt.Errorf("fixtures apply: statement %d/%d on %s: %w",
 				i+1, len(stmts), c.Connection, err)
@@ -537,19 +544,8 @@ func lockProjectName(root string) string {
 	return lk.Project
 }
 
-// connectPrintingWarnings is pgx.Connect with the server's WARNINGs printed to
-// stderr. pgx drops notices unless asked, and a seed says things at apply time
-// that must not vanish — the role seed warns, for one, when it withdraws a
-// preset that accounts still hold (most often a renamed key).
+// connectPrintingWarnings opens the target the way the migration applier
+// does, with the server's WARNINGs printed (internal/pgtarget).
 func connectPrintingWarnings(ctx context.Context, dsn string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	cfg.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
-		if n.Severity == "WARNING" {
-			fmt.Fprintf(os.Stderr, "⚠️  WARNING: %s\n", n.Message)
-		}
-	}
-	return pgx.ConnectConfig(ctx, cfg)
+	return pgtarget.Connect(ctx, dsn)
 }

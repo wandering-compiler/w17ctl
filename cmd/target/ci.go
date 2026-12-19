@@ -4,13 +4,15 @@ import (
 	"fmt"
 	"os"
 
+	cicmd "github.com/wandering-compiler/w17ctl/cmd/ci"
+
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/lockfile"
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
 )
 
 // CiCmd is the parent of `w17ctl target ci <leaf>` — add / list / remove. It
-// manages the lock's `ci_configs[]` surface (the opt-in for generated
+// manages the lock's `e2e_ci[]` surface (`ci_configs[]` in a v1 lock) (the opt-in for generated
 // e2e CI). Each entry names one CI provider; codegen renders a
 // self-contained, w17ctl-driven CI config under `w17/ci/<provider>/`
 // that the consumer copies into its CI's canonical location (the
@@ -19,19 +21,27 @@ import (
 // The console owns the lock. add / remove go through the
 // console's EditLock (which validates the provider name + re-signs); list
 // reads through DescribeLock.
+//
+// It also owns the GitHub workflows that build and deploy the declared
+// infrastructure (init / update / show / remove --workflows) — the former
+// top-level `w17ctl ci`, which stays a deprecated alias until 0.4. One noun
+// for CI, not two.
 type CiCmd struct {
-	Add    CiAddCmd    `cmd:"" help:"Opt a CI provider into generated e2e CI (github|gitlab|circleci|azure|bitbucket|jenkins|generic). Re-signs on save."`
-	List   CiListCmd   `cmd:"" help:"List the CI providers declared in the lock."`
-	Remove CiRemoveCmd `cmd:"" help:"Remove a CI provider's declaration (stop generating its config). Re-signs on save."`
+	Init   cicmd.InitCmd   `cmd:"" help:"Generate the GitHub workflows for the declared infrastructure: w17-ci (tests, stack checks), w17-build (images to GHCR), one w17-deploy-<env> per environment. Prompts; every question has a flag. Writes the signed lock; the next codegen writes .github/workflows/w17-*.yaml."`
+	Update cicmd.UpdateCmd `cmd:"" help:"Change the workflows' CI choice. The same prompts, each defaulting to what the lock declares now."`
+	Show   cicmd.ShowCmd   `cmd:"" help:"Print the workflows' CI choice and what to set up in GitHub."`
+	Add    CiAddCmd        `cmd:"" help:"Opt a CI provider into generated e2e CI (github|gitlab|circleci|azure|bitbucket|jenkins|generic) under w17/ci/<provider>/. Re-signs on save."`
+	List   CiListCmd       `cmd:"" help:"List the e2e CI providers declared in the lock."`
+	Remove CiRemoveCmd     `cmd:"" help:"Remove an e2e CI provider's declaration (remove <provider>: stop generating w17/ci/<provider>/), or the workflows (remove --workflows: the next codegen deletes .github/workflows/w17-*.yaml). Re-signs on save."`
 }
 
 // CiAddCmd implements `w17ctl target ci add <provider>`. It appends (or no-ops
-// on) the provider's `ci_configs[]` entry. The output path
+// on) the provider's `e2e_ci[]` entry. The output path
 // (`w17/ci/<provider>/`) is derived, so there's nothing else to name.
 type CiAddCmd struct {
 	Provider string `arg:"" help:"CI provider to generate e2e CI for: github|gitlab|circleci|azure|bitbucket|jenkins|generic."`
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *CiAddCmd) Run() error {
@@ -82,7 +92,7 @@ func (c *CiAddCmd) Run() error {
 // CiListCmd implements `w17ctl target ci list`.
 type CiListCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *CiListCmd) Run() error {
@@ -101,14 +111,25 @@ func (c *CiListCmd) Run() error {
 	return nil
 }
 
-// CiRemoveCmd implements `w17ctl target ci remove <provider>`.
+// CiRemoveCmd implements `w17ctl target ci remove <provider>` and
+// `w17ctl target ci remove --workflows` (the former `w17ctl ci remove`).
+// Exactly one of the two: a bare `remove` is refused rather than guessed.
 type CiRemoveCmd struct {
-	Provider string `arg:"" help:"CI provider whose declaration to remove (stop generating its config)."`
-	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Provider  string `arg:"" optional:"" help:"e2e CI provider whose declaration to remove (stop generating w17/ci/<provider>/)."`
+	Workflows bool   `name:"workflows" help:"Remove the GitHub build/deploy workflows instead (what 'target ci init' declared): the next codegen deletes .github/workflows/w17-*.yaml."`
+	LockPath  string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
+	Console   string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *CiRemoveCmd) Run() error {
+	switch {
+	case c.Workflows && c.Provider != "":
+		return fmt.Errorf("ci remove: name a provider OR pass --workflows, not both")
+	case c.Workflows:
+		return (&cicmd.RemoveCmd{LockPath: c.LockPath, Console: c.Console}).Run()
+	case c.Provider == "":
+		return fmt.Errorf("ci remove: name the e2e CI provider to remove (target ci list), or pass --workflows to remove the GitHub build/deploy workflows")
+	}
 	if err := core.EditLockOnDisk("ci remove", c.Console, c.LockPath, &codegenpb.LockEditIntent{
 		Intent: &codegenpb.LockEditIntent_RemoveCiConfig{
 			RemoveCiConfig: &codegenpb.RemoveCiConfigIntent{Provider: c.Provider},

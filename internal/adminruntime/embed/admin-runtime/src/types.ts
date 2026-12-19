@@ -283,6 +283,14 @@ export interface AdminAuthSpec {
    * the realm signs in without a second factor.
    */
   mfa_verify_endpoint?: string;
+  /**
+   * The login method's request fields the form posts: the identifier, the
+   * password (empty when the request has none) and whether it takes
+   * public_computer. The gateway's JSON input refuses any other key. Absent
+   * in a spec written before the field: the form posts username / password,
+   * which the admin renames onto its login method's fields.
+   */
+  login_fields?: { identifier: string; password: string; public_computer?: boolean };
 }
 
 /** One federated entry point on the login page. */

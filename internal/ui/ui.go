@@ -78,13 +78,26 @@ func Stop(out io.Writer) error {
 // and removes it on shutdown so `ui stop` knows the pid + address.
 func serveForeground(port int) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	srv := consoleui.New(addr)
+	// The launcher hands the session key over in the environment (not the
+	// arguments, which every local user can list); it is dropped from it so
+	// the compose runs this server starts do not inherit it. Run directly,
+	// the server makes its own and prints the link.
+	key := os.Getenv(sessionKeyEnv)
+	_ = os.Unsetenv(sessionKeyEnv)
+	if key == "" {
+		var err error
+		if key, err = consoleui.NewSessionKey(); err != nil {
+			return fmt.Errorf("ui: session key: %w", err)
+		}
+		fmt.Printf("w17ctl ui: open http://%s/?token=%s\n", addr, key)
+	}
+	srv := consoleui.New(addr).WithSessionKey(key)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	ready := func(bound string) {
-		_ = writeUIState(uiState{PID: os.Getpid(), Addr: bound})
+		_ = writeUIState(uiState{PID: os.Getpid(), Addr: bound, Key: key})
 	}
 	err := srv.Serve(ctx, ready)
 	_ = removeUIState()
@@ -101,7 +114,17 @@ func launchBackground(out io.Writer, port int, noOpen bool) error {
 
 	if probeUI(addr) {
 		fmt.Fprintf(out, "w17ctl ui already running on %s\n", url)
-		return maybeOpen(out, url, noOpen)
+		st, err := readUIState()
+		if err != nil || st.Key == "" {
+			// A server from before session keys, or one whose state file is
+			// gone: its key cannot be found, so the link would be refused.
+			return fmt.Errorf("w17ctl ui runs on %s but its session key is not in %s — `w17ctl ui stop`, then start it again", url, statePathOrDefault())
+		}
+		return maybeOpen(out, url+"/?token="+st.Key, noOpen)
+	}
+	key, err := consoleui.NewSessionKey()
+	if err != nil {
+		return fmt.Errorf("ui: session key: %w", err)
 	}
 
 	exe, err := os.Executable()
@@ -122,6 +145,7 @@ func launchBackground(out io.Writer, port int, noOpen bool) error {
 	}()
 
 	cmd := exec.Command(exe, "ui", "start", "--foreground", "--port", strconv.Itoa(port))
+	cmd.Env = append(os.Environ(), sessionKeyEnv+"="+key)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = detachAttrs() // detach from this terminal/session
@@ -135,7 +159,7 @@ func launchBackground(out io.Writer, port int, noOpen bool) error {
 	for time.Now().Before(deadline) {
 		if probeUI(addr) {
 			fmt.Fprintf(out, "w17ctl ui started on %s\n", url)
-			return maybeOpen(out, url, noOpen)
+			return maybeOpen(out, url+"/?token="+key, noOpen)
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
@@ -159,6 +183,20 @@ func maybeOpen(out io.Writer, url string, noOpen bool) error {
 type uiState struct {
 	PID  int    `json:"pid"`
 	Addr string `json:"addr"`
+	// Key is the server's session key (consoleui/session.go): the file is
+	// its owner's only (0600).
+	Key string `json:"key,omitempty"`
+}
+
+// sessionKeyEnv carries the session key from `ui start` to the server it
+// launches.
+const sessionKeyEnv = "W17CTL_UI_SESSION_KEY" //nolint:gosec // G101: the name of an environment variable, not a credential
+
+func statePathOrDefault() string {
+	if p, err := uiStatePath(); err == nil {
+		return p
+	}
+	return "~/.w17/ui.json"
 }
 
 func uiStatePath() (string, error) {
@@ -181,7 +219,12 @@ func writeUIState(st uiState) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	// WriteFile keeps the mode of a file that exists (one from before the
+	// key was in it): the key is its owner's only.
+	return os.Chmod(path, 0o600)
 }
 
 func readUIState() (uiState, error) {

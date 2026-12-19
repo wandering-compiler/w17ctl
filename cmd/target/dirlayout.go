@@ -37,7 +37,7 @@ type LayoutSetCmd struct {
 	Stubs        string `name:"stubs" placeholder:"DIR" help:"Project-relative root the generated stub tree is written under."`
 	LanguagesDir string `name:"languages-dir" placeholder:"DIR" help:"Project-relative dir holding the language catalogues."`
 	LockPath     string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console      string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console that owns this lock."`
+	Console      string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console that owns this lock."`
 }
 
 func (c *LayoutSetCmd) Run() error {

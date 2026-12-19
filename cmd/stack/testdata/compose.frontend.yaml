@@ -1,0 +1,35 @@
+# A trimmed copy of what codegen writes (srcgo composegen
+# testdata/compose.frontend.golden.yaml): the labels are the contract.
+services:
+  shop-gateway:
+    environment:
+      SHOP_GATEWAY_FRONTEND_DIR: /w17-frontend/web
+  site:
+    labels:
+      w17.frontend: site
+      w17.frontend.role: serve
+    ports:
+      - "${W17_BIND_HOST:-0.0.0.0}:${W17_FRONTEND_SITE_HOST_PORT:-3000}:3000"
+  site-dev:
+    profiles: ["w17-dev-site"]
+    labels:
+      w17.frontend: site
+      w17.frontend.role: dev
+    ports:
+      - "${W17_BIND_HOST:-0.0.0.0}:${W17_FRONTEND_SITE_DEV_HOST_PORT:-3001}:3000"
+  web-build:
+    profiles: ["w17-frontend-build"]
+    labels:
+      w17.frontend: web
+      w17.frontend.role: build
+      w17.frontend.watch: web
+      w17.frontend.ignore: "node_modules,dist,.*"
+      w17.frontend.dirs: w17/tmp/frontend/web,w17/tmp/frontend/.cache
+  web-dev:
+    profiles: ["w17-dev-web"]
+    labels:
+      w17.frontend: web
+      w17.frontend.role: dev
+      w17.frontend.dirs: w17/tmp/frontend/.cache
+    ports:
+      - "${W17_BIND_HOST:-0.0.0.0}:${W17_FRONTEND_WEB_DEV_HOST_PORT:-5173}:5173"

@@ -357,6 +357,7 @@ export function InlineSection({ spec, inline, parentId, onSelectChild }: InlineS
             (formMode === "add" ? inline.create_fields : inline.update_fields) ?? editableFields
           }
           fieldTypes={targetPage.detail?.field_types || {}}
+          fieldChoices={targetPage.detail?.field_choices || {}}
           // The inline's own pickers, else the inline page's form's: the
           // same fields of the same model.
           fieldRefs={{ ...targetPage.detail?.field_refs, ...inline.field_refs }}
@@ -389,6 +390,8 @@ interface InlineFormModalProps {
   // went back on submit as the new password. Same defect DetailPage carried,
   // one layer down and unmasked.
   fieldTypes: Record<string, string>;
+  // The enum-bound fields (detail.field_choices): an empty one is not sent.
+  fieldChoices: Record<string, unknown>;
   // Fields picked from another admin page's rows, keyed by field.
   fieldRefs: Record<string, AdminFieldRefSpec>;
   spec: AdminSpec;
@@ -403,6 +406,7 @@ function InlineFormModal({
   row,
   fields,
   fieldTypes,
+  fieldChoices,
   fieldRefs,
   spec,
   inline,
@@ -432,7 +436,12 @@ function InlineFormModal({
     try {
       const body: Record<string, unknown> = {};
       for (const f of fields) {
-        if (f in values) body[f] = values[f];
+        if (!(f in values)) continue;
+        // An enum the form left empty (an add, or a row whose enum is at its
+        // zero, which the response omits) is not given: "" names no value,
+        // and the gateway refuses an enum string that names none.
+        if (values[f] === "" && f in fieldChoices) continue;
+        body[f] = values[f];
       }
       if (mode === "add") {
         if (!inline.create_endpoint) throw new Error("create_endpoint missing");

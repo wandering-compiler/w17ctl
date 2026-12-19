@@ -61,5 +61,5 @@ func ResolveConsoleAddr(flagValue string) (string, error) {
 			return addr, CheckConsoleAddr(addr)
 		}
 	}
-	return "", fmt.Errorf("no console address configured — log in with `w17ctl login <host>`, pass --console HOST:PORT, set W17_CONSOLE_ADDR, or rebuild with -ldflags \"-X github.com/wandering-compiler/platform/w17ctl/internal/core.DefaultConsoleAddr=...\"")
+	return "", fmt.Errorf("no console address configured — log in with `w17ctl login <host>`, pass --console grpcs://HOST:PORT, set W17_CONSOLE_ADDR, or rebuild with -ldflags \"-X github.com/wandering-compiler/platform/w17ctl/internal/core.DefaultConsoleAddr=...\"")
 }

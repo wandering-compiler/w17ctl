@@ -1,7 +1,7 @@
 // DPoP proofs (RFC 9449 §4): a compact JWS signed with the device key.
 
 import { base64urlEncode, utf8 } from "./base64url";
-import type { DpopKey } from "./key";
+import type { DpopAlg, DpopKey } from "./key";
 import type { PublicJwk } from "./jwk";
 
 /** The `typ` header of every proof. */
@@ -10,7 +10,7 @@ export const PROOF_TYPE = "dpop+jwt";
 /** The proof header. */
 export interface ProofHeader {
   typ: typeof PROOF_TYPE;
-  alg: "ES256";
+  alg: DpopAlg;
   jwk: PublicJwk;
 }
 
@@ -86,20 +86,24 @@ export function newJTI(): string {
  * jti themselves.
  */
 export async function signClaims(key: DpopKey, claims: ProofClaims): Promise<string> {
-  const header: ProofHeader = { typ: PROOF_TYPE, alg: "ES256", jwk: { ...key.jwk } };
+  const ed = key.alg === "EdDSA";
+  const header: ProofHeader = { typ: PROOF_TYPE, alg: key.alg, jwk: { ...key.jwk } };
   const signingInput = `${base64urlEncode(utf8(JSON.stringify(header)))}.${base64urlEncode(utf8(JSON.stringify(claims)))}`;
   const sig = new Uint8Array(
     await crypto.subtle.sign(
-      { name: "ECDSA", hash: "SHA-256" },
+      ed ? { name: "Ed25519" } : { name: "ECDSA", hash: "SHA-256" },
       key.keyPair.privateKey,
       utf8(signingInput),
     ),
   );
-  // JWS ES256 is the raw r || s, 32 bytes each (RFC 7518 §3.4). WebCrypto
-  // returns exactly that for ECDSA; an ASN.1 DER signature (70-72 bytes)
-  // would be refused by every verifier, so check rather than assume.
+  // Both signatures are 64 bytes: Ed25519's R || S (RFC 8032), and JWS
+  // ES256's raw r || s, 32 bytes each (RFC 7518 §3.4). WebCrypto returns
+  // exactly that for ECDSA; an ASN.1 DER signature (70-72 bytes) would be
+  // refused by every verifier, so check rather than assume.
   if (sig.length !== 64)
-    throw new Error(`dpop: ECDSA signature is ${sig.length} bytes, want 64 (raw r||s)`);
+    throw new Error(
+      `dpop: ${ed ? "Ed25519" : "ECDSA"} signature is ${sig.length} bytes, want 64${ed ? "" : " (raw r||s)"}`,
+    );
   return `${signingInput}.${base64urlEncode(sig)}`;
 }
 

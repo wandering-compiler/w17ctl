@@ -39,7 +39,7 @@ type Cmd struct {
 	Out     string `name:"out" short:"o" default:"AGENTS.md" placeholder:"FILE" help:"File to write the usage guide to (default AGENTS.md). CLAUDE.md beside it imports it (@AGENTS.md) — Claude Code reads CLAUDE.md, other agents read AGENTS.md."`
 	Stdout  bool   `name:"stdout" help:"Print the usage guide to stdout instead of writing files."`
 	Force   bool   `name:"force" short:"f" help:"Overwrite FILE if it already exists (CLAUDE.md is only ever created, never overwritten)."`
-	Console string `name:"console" env:"W17_CONSOLE_ADDR" help:"Console address for fetching the w17/specs/ platform reference (defaults to the logged-in console)."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console address for fetching the w17/specs/ platform reference (defaults to the logged-in console)."`
 	NoSpecs bool   `name:"no-specs" help:"Write only AGENTS.md (+ CLAUDE.md); skip fetching the server-generated w17/specs/ platform reference."`
 
 	Files  writeCmd  `cmd:"" name:"write" default:"1" hidden:"" help:"Write AGENTS.md + CLAUDE.md and fetch w17/specs/ — what a bare 'w17ctl guide' does."`

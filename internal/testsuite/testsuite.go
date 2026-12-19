@@ -3,6 +3,7 @@ package testsuite
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -71,6 +72,11 @@ type Config struct {
 	Image       string
 	GomodVolume string
 	Keep        bool
+	// KeepGoing / MaxFailures: a failed step ends only its own test, and the
+	// suite reports every failure (the runner's -keep-going / -max-failures,
+	// set through E2E_KEEP_GOING / E2E_MAX_FAILURES).
+	KeepGoing   bool
+	MaxFailures int
 	Timeout     int
 	Console     string
 
@@ -153,6 +159,17 @@ func (c *Config) Run() (err error) {
 	project := c.Project
 	if project == "" {
 		project = composeBaseName(composeFile, root) + "-e2e-" + randToken()
+	}
+
+	// A CI checkout has no `.secrets` (gitignored): W17_E2E_SECRETS_<SVC>
+	// supplies it for this run (secrets_env.go), removed again when it ends.
+	seeded, err := seedSecretsFromEnv(filepath.Join(root, filepath.FromSlash(view.GetServicesDir())), os.Getenv)
+	if err != nil {
+		return err
+	}
+	defer removeAll(seeded)
+	for _, p := range seeded {
+		c.status("secrets", "wrote "+p+" from the environment for this run", nil)
 	}
 
 	// Inspect the merged config: remap published ports → dynamic (a
@@ -292,7 +309,7 @@ func (c *Config) Run() (err error) {
 	if rpc == "" {
 		if rp, perr := c.servicePort(files, project, root, gatewaySvc, rpcContainerPort); perr == nil {
 			rpc = fmt.Sprintf("%slocalhost:%d", rpcScheme, rp)
-			discovered["rpc"] = discoveredEndpoint{svc: gatewaySvc, containerPort: rpcContainerPort}
+			discovered["rpc"] = discoveredEndpoint{svc: gatewaySvc, containerPort: rpcContainerPort, rpc: true}
 		}
 	} else if !strings.HasPrefix(rpc, rpcScheme) {
 		rpc = rpcScheme + rpc
@@ -318,9 +335,11 @@ func (c *Config) Run() (err error) {
 		if d.surface == "mcp" {
 			path = mcpEndpointPath
 		}
-		discovered[d.name] = discoveredEndpoint{svc: d.svc, containerPort: d.port, path: path}
+		discovered[d.name] = discoveredEndpoint{svc: d.svc, containerPort: d.port, path: path, rpc: d.surface == "rpc"}
 	}
-	c.probe = &composeProbe{c: c, files: files, project: project, root: root, endpoints: discovered}
+	probe := &composeProbe{c: c, files: files, project: project, root: root, endpoints: discovered}
+	probe.remember()
+	c.probe = probe
 
 	// A transport the caller ASKED for and that has no endpoint would run
 	// zero scenarios — the suite itself now fails on that rather than
@@ -365,9 +384,7 @@ func (c *Config) Run() (err error) {
 	target, mcp, admin, rpc = endpoints["gateway"], endpoints["mcp"], endpoints["admin"], endpoints["rpc"]
 	// The other domains' surfaces, at where they are now, for the runner.
 	entries, domainURLs := endpointEntries(domains, endpoints)
-	if v := endpointsEnvVar(entries); v != "" {
-		c.suiteEnv = append(c.suiteEnv, v)
-	}
+	c.suiteEnv = append(c.suiteEnv, endpointsEnvVar(entries)...)
 
 	// --- running: drive the suite as an external client over the port -----
 	running := map[string]any{"target": target, "gateway": gatewaySvc, "mcp": mcp, "admin": admin}
@@ -388,7 +405,7 @@ func (c *Config) Run() (err error) {
 	if rpc != "" {
 		// An environment variable, not -rpc: a runner generated before it
 		// knew the RPC surface still starts.
-		c.suiteEnv = append(c.suiteEnv, "E2E_RPC="+rpcAddress(rpc))
+		c.suiteEnv = append(c.suiteEnv, e2eVar("E2E_RPC", rpcAddress(rpc))...)
 	}
 	err = c.runSuite(bin, target, mcp, admin)
 	if err != nil {
@@ -485,7 +502,7 @@ func requireRPCScenarios(transport, runnerDir string) error {
 	if _, err := os.Stat(filepath.Join(runnerDir, rpcScenariosFile)); err == nil {
 		return nil
 	}
-	return fmt.Errorf("--transport=%s: this project's suite has no RPC scenarios — its codegen engine predates the RPC transport (`w17ctl codegen-version` moves the project to one that has it), or nothing it serves is exposed over RPC; leave rpc out of --transport", transport)
+	return fmt.Errorf("--transport=%s: this project's suite has no RPC scenarios — its codegen engine predates the RPC transport (`w17ctl codegen-version` moves the project to one that has it), or nothing it serves is exposed over RPC, or its RPC surface binds tokens to device keys (the RPC caller signs no DPoP proof yet, so codegen leaves those scenarios out and says so); leave rpc out of --transport", transport)
 }
 
 // orDomainSurface is url, or else the first of the other domains' surfaces
@@ -1182,9 +1199,32 @@ func notReadyServices(ps []byte) []notReadyService {
 // `all` would additionally drop the images the compose file NAMES —
 // postgres, nats, caddy — which are shared with every other workspace on
 // the box and would be re-pulled by whoever needs them next.
+//
+// Bounded by teardownTimeout. A `down` once hung for an hour in the docker
+// daemon after a suite that passed, with every container of the project
+// already gone, and held the whole e2e lane until someone killed it. A stack
+// left behind is the smaller harm: the warning names it, and the reclaim
+// labels let a sweep find it.
 func (c *Config) teardown(files []string, project, root string) {
-	_ = c.compose(files, project, root, "down", "-v", "--remove-orphans", "--rmi", "local")
+	full := []string{"compose"}
+	for _, f := range files {
+		full = append(full, "-f", f)
+	}
+	full = append(full, "-p", project, "--project-directory", root, "down", "-v", "--remove-orphans", "--rmi", "local")
+	ctx, cancel := context.WithTimeout(context.Background(), teardownTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", full...)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	_ = runCmd(cmd)
+	if ctx.Err() != nil {
+		fmt.Fprintf(os.Stderr, "w17ctl test: tearing down %q took over %s and was stopped; the suite's result stands. Finish it with: docker compose -p %s down -v --remove-orphans --rmi local\n",
+			project, teardownTimeout, project)
+	}
 }
+
+// teardownTimeout bounds teardown's `docker compose down`.
+var teardownTimeout = 5 * time.Minute
 
 // mcpEndpointPath is the HTTP path the streamable MCP transport serves on
 // — `mcp.EndpointPath` in the SDK, repeated here as a literal rather than
@@ -1426,9 +1466,9 @@ func (c *Config) awaitOne(name, raw string) (string, error) {
 		// for the whole window.
 		if c.probe != nil && moves < endpointMoveMax && !time.Now().Before(nextResolve) {
 			nextResolve = time.Now().Add(endpointResolveEvery)
-			if fresh, perr := c.probe.resolve(name); perr == nil && fresh != "" && fresh != raw {
+			if fresh, perr := c.probe.resolve(name); perr == nil && fresh != "" && !sameListener(fresh, raw) {
 				moves++
-				c.status("waiting", fmt.Sprintf("%s moved from %s to %s (its container restarted) — following it", name, raw, fresh),
+				c.status("waiting", fmt.Sprintf("%s moved from %s to %s — following it", name, raw, fresh),
 					map[string]any{"endpoint": name, "from": raw, "target": fresh})
 				raw = fresh
 				// A restarted container gets the whole window again: it is
@@ -1567,6 +1607,20 @@ func (c *Config) suiteArgs(target, mcp, admin string) []string {
 	return args
 }
 
+// keepGoingEnv is --keep-going / --max-failures for the runner. Environment
+// variables rather than flags, so a runner generated before it knew them
+// still starts (it then stops at the first failure, as it always did).
+func (c *Config) keepGoingEnv() []string {
+	if !c.KeepGoing {
+		return nil
+	}
+	env := e2eVar("E2E_KEEP_GOING", "1")
+	if c.MaxFailures > 0 {
+		env = append(env, e2eVar("E2E_MAX_FAILURES", fmt.Sprint(c.MaxFailures))...)
+	}
+	return env
+}
+
 // runSuite runs the host binary against target exactly once — the stack
 // is already healthy (docker compose up --wait guaranteed it), so any
 // failure is a real one. text → stream the suite's output straight
@@ -1583,12 +1637,13 @@ func (c *Config) runSuite(bin, target, mcp, admin string) error {
 	// passed — the suite it declares, untested. A transport is left out of
 	// the run by name, with --transport. An environment variable rather than
 	// a flag, so a runner generated before it knew the switch still starts.
-	cmd.Env = append(append(os.Environ(), c.suiteEnv...), "E2E_REQUIRE_ALL=1")
+	cmd.Env = append(append(os.Environ(), c.suiteEnv...), e2eVar("E2E_REQUIRE_ALL", "1")...)
+	cmd.Env = append(cmd.Env, c.keepGoingEnv()...)
 	cmd.Stderr = os.Stderr
 	if c.Format != "json" {
 		cmd.Stdout = os.Stdout
 		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("e2e suite failed")
+			return runnerFailed(err, "e2e suite failed")
 		}
 		return nil
 	}
@@ -1609,9 +1664,22 @@ func (c *Config) runSuite(bin, target, mcp, admin string) error {
 		}
 	}
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("e2e suite failed")
+		return runnerFailed(err, "e2e suite failed")
 	}
 	return nil
+}
+
+// runnerFailed is the error for a runner run that did not pass. The runner
+// exiting non-zero is the gate's verdict (failed tests, a violated control,
+// a breached threshold): exit 5 (core.GateFailed). Anything else — the
+// binary could not be started, the pipe broke — is operational (exit 1) and
+// carries its cause.
+func runnerFailed(err error, verdict string) error {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return core.GateFailed(errors.New(verdict))
+	}
+	return fmt.Errorf("%s: the runner did not run: %w", verdict, err)
 }
 
 // --- compose / workspace helpers ---------------------------------------
@@ -1662,10 +1730,32 @@ func composeBaseName(composeFile, root string) string {
 			Name string `yaml:"name"`
 		}
 		if yaml.Unmarshal(data, &doc) == nil && doc.Name != "" {
-			return doc.Name
+			return composeProjectSafe(doc.Name)
 		}
 	}
-	return filepath.Base(root)
+	return composeProjectSafe(filepath.Base(root))
+}
+
+// composeProjectSafe makes s a valid compose project name, which `-p` checks
+// strictly (lowercase letters, digits, `-` and `_`, starting with a letter or
+// a digit): a checkout in `my.project/` or `Platform/` would otherwise stop
+// the suite at compose's "invalid project name". Every other character
+// becomes `-`; a name left without a leading letter or digit gets `w17`.
+func composeProjectSafe(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.TrimLeft(b.String(), "-_")
+	if out == "" {
+		return "w17"
+	}
+	return out
 }
 
 // randRead is the seam tests stub to exercise randToken's fallback;

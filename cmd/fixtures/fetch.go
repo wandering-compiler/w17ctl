@@ -20,7 +20,7 @@ type FetchCmd struct {
 	Domain      string `name:"domain" placeholder:"DOMAIN" help:"Only fetch this domain's fixtures; empty = every domain."`
 	FixturesDir string `name:"out" placeholder:"DIR" default:"fixtures" help:"Output root; each fixture writes to <out>/<domain>/<name>.json (a grouped fixture round-trips to <out>/<domain>/<group>/<name>.json)."`
 	LockPath    string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console     string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console FixtureFetch service. Optional — falls back to the console you are logged into (w17ctl login), then the binary's compile-time default."`
+	Console     string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console FixtureFetch service. Optional — falls back to the console you are logged into (w17ctl login), then the binary's compile-time default."`
 }
 
 func (c *FetchCmd) Run() error {

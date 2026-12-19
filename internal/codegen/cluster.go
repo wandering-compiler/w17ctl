@@ -19,6 +19,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/scaffold"
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
@@ -53,6 +55,11 @@ var placeAgainReasons = map[string]bool{
 	"WORKER_LOST":           true,
 	"ADMISSION_FULL":        true,
 	"ADMISSION_TIMEOUT":     true,
+	// The compiler's upload window passed before the upload finished (a
+	// client that stalled — a laptop asleep mid-upload): the run never
+	// started, and the refusal says to retry once the upload can be prompt.
+	// Bounded like every placement (placeAttempts).
+	"INPUT_TOO_SLOW": true,
 	// The console's answer to a poll on a placement that lapsed (abandoned,
 	// cancelled, the relay restarted) or that it holds for nobody else.
 	"RESERVATION_UNKNOWN": true,
@@ -293,6 +300,16 @@ type clusterRun struct {
 	// (buildSdkVersion), sent in the handshake's metadata so the console's
 	// SDK advisory reaches a lock that pins none.
 	sdkVersion string
+	// uploadPo forces the old catalog mode — header.existing_po uploaded, the
+	// engine merges and bakes — whatever engine the run is bound to. Set when
+	// an engine was asked for the client-merges mode and did not confirm it.
+	uploadPo bool
+	// priorIndex makes the run partial (index.go): the engine regenerates
+	// only the areas the change touches.
+	priorIndex *codegenpb.CodegenIndex
+	// omit are the inputs sent by name and hash alone (omittable), keyed by
+	// the index's names; nil sends every input whole.
+	omit map[string][]byte
 }
 
 // clusterResult is a run's buffered output plus what the placement handed back.
@@ -309,6 +326,13 @@ type clusterResult struct {
 	signedLock []byte
 	// placementWarnings came back with the placement (an org stamp refreshed).
 	placementWarnings []string
+	// clientMergesPo: the engine confirmed the client-merges mode
+	// (GeneratedOp.catalog_mode), so the writes carry `.po` scaffolds marked
+	// po_merge and catalog placeholders marked catalog_bake, which
+	// mergeAndBakeCatalogs resolves before anything is written.
+	clientMergesPo bool
+	// index is the run's dependency index (index.go), when the engine sent one.
+	index *codegenpb.CodegenIndex
 }
 
 // lockPath is where the console-signed lock lands.
@@ -322,6 +346,26 @@ const deployGitignore = "deploy/.gitignore"
 // the returned result (possibly nil) carries the warnings that arrived before
 // it, so the caller can print them ahead of the error.
 func (r *clusterRun) run() (*clusterResult, error) {
+	res, err := r.runOnce()
+	if len(r.omit) > 0 && missingInputs(err) {
+		// The engine that ran it does not have every input left out: one on
+		// another worker, or after a restart. It is run again with all of
+		// them.
+		r.omit = nil
+		res, err = r.runOnce()
+	}
+	if errors.Is(err, errCatalogModeUnconfirmed) && !r.uploadPo {
+		// The engine ignored client_merges_po: one from before it, behind a
+		// console that named no version. It is run again the old way — the
+		// catalogs uploaded — and nothing of the first run is kept.
+		fmt.Fprintln(r.out, "codegen: the codegen engine merges the translation catalogs itself — running again with them uploaded")
+		r.uploadPo = true
+		return r.runOnce()
+	}
+	return res, err
+}
+
+func (r *clusterRun) runOnce() (*clusterResult, error) {
 	var res *clusterResult
 	start := &codegenpb.PlaceGenerateStart{Lock: r.lock, ProtoLines: r.protoLines, Op: codegenpb.PlacementOp_PLACEMENT_OP_GENERATE_PROJECT,
 		CodegenVersion: r.codegenVersion}
@@ -472,7 +516,7 @@ func RunOnWorker(placer core.Placer, start *codegenpb.PlaceGenerateStart, out io
 				return err
 			}
 			defer func() { _ = conn.Close() }()
-			ctx, cancel := context.WithTimeout(withEngine(context.Background(), engine), deadline)
+			ctx, cancel := context.WithTimeout(withEngine(context.WithValue(context.Background(), engineKey{}, engine), engine), deadline)
 			defer cancel()
 			err = run(ctx, cl, signed)
 			if err == nil {
@@ -490,6 +534,39 @@ func RunOnWorker(placer core.Placer, start *codegenpb.PlaceGenerateStart, out io
 			}
 			return err
 		})
+}
+
+// errCatalogModeUnconfirmed is a run that asked the engine for the
+// client-merges mode and was not answered with it. Nothing of the run is
+// written; it runs again with the catalogs uploaded.
+var errCatalogModeUnconfirmed = errors.New("the codegen engine did not confirm the client-merges catalog mode")
+
+// clientMergesFrom is the first engine whose client merges and bakes the
+// translation catalogs (GenerateProjectRequest.client_merges_po): its rc's
+// included. The engines below it — the v0.1 and v0.2 lines the codegen window
+// keeps — merge and bake on the console, from the catalogs uploaded.
+const clientMergesFrom = "v0.3.0-0"
+
+// clientMergesCatalogs decides, from the engine a run is bound to, whether
+// the translation catalogs stay on this machine. An empty engine is a dev
+// console that knows no version (boundEngine): it runs the branch's own
+// engine, which knows the mode. A console from before the handshake names
+// none either; its engine does not confirm, and the run is repeated the old
+// way (errCatalogModeUnconfirmed).
+func clientMergesCatalogs(engine string) bool {
+	if engine == "" {
+		return true
+	}
+	return semver.IsValid(engine) && semver.Compare(engine, clientMergesFrom) >= 0
+}
+
+type engineKey struct{}
+
+// engineOf is the engine RunOnWorker bound the run to ("" when the console
+// named none).
+func engineOf(ctx context.Context) string {
+	e, _ := ctx.Value(engineKey{}).(string)
+	return e
 }
 
 // boundEngine is the engine a placement was bound to, or empty when the
@@ -698,10 +775,26 @@ func (r *clusterRun) stream(g *codegenpb.PlaceGenerateGranted, signed []byte, en
 	header, _ := proto.Clone(r.header).(*codegenpb.GenerateProjectRequest)
 	header.Lock = r.lock
 	header.LockYaml = signed
+	// From v0.3 the translator's catalogs stay on this machine: the engine
+	// sends scaffolds and placeholders, and mergeAndBakeCatalogs finishes
+	// them here. An older engine still merges and bakes, from the upload.
+	clientMerges := !r.uploadPo && clientMergesCatalogs(engine)
+	if clientMerges {
+		header.ExistingPo = nil
+		header.ClientMergesPo = true
+	} else {
+		header.ClientMergesPo = false
+	}
+	header.WantIndex = true
+	header.PriorIndex = r.priorIndex
+	files, genFiles := r.files, r.genFiles
+	if len(r.omit) > 0 {
+		files, genFiles, header.Omitted = omitInputs(r.files, r.genFiles, r.omit)
+	}
 	if err := stream.Send(header); err != nil {
 		return nil, recvStatus(stream, err)
 	}
-	if err := sendProtoChunks(stream, r.files, r.genFiles); err != nil {
+	if err := sendProtoChunks(stream, files, genFiles); err != nil {
 		return nil, recvStatus(stream, err)
 	}
 	if err := stream.CloseSend(); err != nil {
@@ -711,15 +804,29 @@ func (r *clusterRun) stream(g *codegenpb.PlaceGenerateGranted, signed []byte, en
 	// Buffer the whole op stream — the collision pre-scan needs
 	// the full write set before touching disk.
 	res := &clusterResult{}
+	first := true
 	for {
 		op, recvErr := stream.Recv()
 		if errors.Is(recvErr, io.EOF) {
+			if clientMerges && !res.clientMergesPo {
+				return res, finalError{errCatalogModeUnconfirmed}
+			}
 			return res, nil
 		}
 		if recvErr != nil {
 			return res, recvErr
 		}
+		// The engine confirms the client-merges mode with its FIRST op. One
+		// that sends anything else first ignored the flag: it is merging
+		// nothing and baking empty tables, so the run is abandoned before a
+		// byte of it is written.
+		if clientMerges && first && op.GetCatalogMode() == nil {
+			return res, finalError{errCatalogModeUnconfirmed}
+		}
+		first = false
 		switch o := op.GetOp().(type) {
+		case *codegenpb.GeneratedOp_CatalogMode:
+			res.clientMergesPo = clientMerges && o.CatalogMode.GetClientMergesPo()
 		case *codegenpb.GeneratedOp_Write:
 			// The lock is the CONSOLE's: it signed it at placement, and the
 			// client writes those bytes. A worker holds no key and never
@@ -742,6 +849,8 @@ func (r *clusterRun) stream(g *codegenpb.PlaceGenerateGranted, signed []byte, en
 			res.sdkReqs = append(res.sdkReqs, o.SdkRequirement)
 		case *codegenpb.GeneratedOp_Sign:
 			res.signs = append(res.signs, o.Sign)
+		case *codegenpb.GeneratedOp_Index:
+			res.index = o.Index
 		}
 	}
 }
@@ -798,4 +907,43 @@ func (r *clusterRun) signAll(res *clusterResult) error {
 	}
 	res.signs = nil
 	return nil
+}
+
+// omitInputs is files and genFiles with each input of omit sent by its name
+// alone, in its place, and the list of what was left out.
+func omitInputs(files, genFiles []*codegenpb.ProtoFile, omit map[string][]byte) ([]*codegenpb.ProtoFile, []*codegenpb.ProtoFile, []*codegenpb.OmittedInput) {
+	var omitted []*codegenpb.OmittedInput
+	strip := func(in []*codegenpb.ProtoFile, prefix string) []*codegenpb.ProtoFile {
+		out := make([]*codegenpb.ProtoFile, len(in))
+		for i, f := range in {
+			name := prefix + f.GetFilename()
+			if h, ok := omit[name]; ok {
+				out[i] = &codegenpb.ProtoFile{Filename: f.GetFilename()}
+				omitted = append(omitted, &codegenpb.OmittedInput{Name: name, Hash: h})
+				continue
+			}
+			out[i] = f
+		}
+		return out
+	}
+	files = strip(files, "")
+	genFiles = strip(genFiles, "go:")
+	return files, genFiles, omitted
+}
+
+// missingInputs says whether err is an engine's answer that it lacks inputs
+// the request left out (codegenpb.MissingInputs).
+func missingInputs(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		st, ok := status.FromError(e)
+		if !ok {
+			continue
+		}
+		for _, d := range st.Details() {
+			if _, ok := d.(*codegenpb.MissingInputs); ok {
+				return true
+			}
+		}
+	}
+	return false
 }

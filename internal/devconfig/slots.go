@@ -64,8 +64,10 @@ type composeFile struct {
 
 // IntrospectSlots scans a project's rendered compose tree for managed
 // host-port slots and the full set of compose service names. It reads
-// `<root>/compose.w17.yaml` (infra: DBs, NATS, tracing) plus every
-// `<root>/<servicesDir>/*/compose.yaml` (the per-bundle binaries).
+// `<root>/compose.w17.yaml` (infra: DBs, NATS, tracing),
+// `<root>/w17/compose.frontend.yaml` (the frontends, when the project has
+// any) plus every `<root>/<servicesDir>/*/compose.yaml` (the per-bundle
+// binaries).
 //
 // Best-effort: a compose file that is missing or unparsable is skipped
 // rather than failing the scan — slots only exist once codegen has run,
@@ -78,6 +80,9 @@ func IntrospectSlots(root, servicesDir string) ([]Slot, []string, error) {
 	}
 	var files []string
 	files = append(files, filepath.Join(root, "compose.w17.yaml"))
+	// The frontends' compose (w17/compose.frontend.yaml): a node frontend's
+	// port and every dev server's.
+	files = append(files, filepath.Join(root, "w17", "compose.frontend.yaml"))
 	if servicesDir != "" {
 		matches, err := filepath.Glob(filepath.Join(root, servicesDir, "*", "compose.yaml"))
 		if err != nil {

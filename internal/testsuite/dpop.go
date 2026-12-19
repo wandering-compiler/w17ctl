@@ -181,7 +181,7 @@ func (c *Config) deviceOrigins(files []string, root, runnerDir, gatewaySvc, admi
 		{&rest, signs.rest, dpopOriginEnv, gatewayDPoPOriginSuffix, gatewaySvc, "gateway"},
 		{&admin, signs.admin, adminDPoPOriginEnv, adminDPoPOriginSuffix, adminFrom, "admin"},
 	} {
-		if v := os.Getenv(s.env); v != "" {
+		if v := e2eGetenv(s.env); v != "" {
 			*s.o = origin{name: s.env, value: v}
 		}
 		if !s.signs {
@@ -208,8 +208,8 @@ func (c *Config) deviceOrigins(files []string, root, runnerDir, gatewaySvc, admi
 func dpopEnv(rest, admin string) []string {
 	var env []string
 	for _, kv := range [][2]string{{dpopOriginEnv, rest}, {adminDPoPOriginEnv, admin}} {
-		if kv[1] != "" && os.Getenv(kv[0]) == "" {
-			env = append(env, kv[0]+"="+kv[1])
+		if kv[1] != "" && os.Getenv(kv[0]) == "" && os.Getenv("W17_"+kv[0]) == "" {
+			env = append(env, e2eVar(kv[0], kv[1])...)
 		}
 	}
 	return env

@@ -44,6 +44,28 @@ func ProjectCodegenLine(root string) string {
 	return line
 }
 
+// refuseSdkOfAnotherLine refuses --sdk-version of another line than the
+// project's codegen_version. The SDK and codegen are on one line: code a
+// v0.2 engine writes builds only against a v0.2 SDK, and a run that wrote it
+// against a v0.3 one would fail in the build, far from the cause. A v0.0.0
+// pseudo-version (an SDK commit from before its first release) names no
+// line and is not checked; the console refuses a lock whose own pin is off
+// its line.
+func refuseSdkOfAnotherLine(root, sdkVersion string) error {
+	if sdkVersion == "" || semver.MajorMinor(sdkVersion) == "v0.0" {
+		return nil
+	}
+	line := ProjectCodegenLine(root)
+	if line == "" {
+		return nil // no lock, or a pin that is not a version: the console's refusal
+	}
+	if got := semver.MajorMinor(sdkVersion); got != line {
+		return fmt.Errorf("codegen: --sdk-version %s is on the %s line and the project generates with %s: the SDK and codegen must be on one line — give an SDK of %s, or move the project (`w17ctl codegen-version`)",
+			sdkVersion, got, line, line)
+	}
+	return nil
+}
+
 // checkPluginEngines refuses a run whose project installs a plugin written for
 // a newer codegen minor than the one the project generates with. A plugin's
 // requires_sdk names the SDK it needs, and an SDK minor is generated only by

@@ -176,6 +176,10 @@ func compileIRBytesViaConsole(ctx context.Context, paths, imports []string, cons
 		IncludeDescriptors: includeDescriptors,
 		GoModule:           goModule,
 		GenDir:             core.DefaultGenDir,
+		// The raw lock (the bytes codegen sends as GenerateProjectRequest.lock):
+		// the console reads the contract pin from it, so a subset build applies
+		// that contract's rules. Opaque here, as everywhere in the client.
+		Lock: lockBytes,
 	}
 	if pbRoot := view.GetPluginPbRoot(); pbRoot != "" {
 		req.StubTargets = []*codegenpb.StubTarget{{Language: "go", OutputRoot: pbRoot}}

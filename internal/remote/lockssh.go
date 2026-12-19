@@ -84,7 +84,7 @@ func (t Target) RsyncArgs() []string {
 }
 
 // StackFiles are the parts of a swarm environment's rendered tree a deploy
-// copies to the server (deploy/<env>/… → /opt/stack/<env>/…), besides the
+// copies to the server (deploy/<env>/… → /opt/stack/<stack>/…), besides the
 // project's hooks/ when it has one.
 var StackFiles = []string{"services", "install", "stack-limits.sh"}
 

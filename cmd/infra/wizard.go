@@ -16,7 +16,7 @@ import (
 // copies only drive the prompt, so a value missing here is one the prompt does
 // not offer, never one the lock accepts silently.
 var (
-	targets = []string{"swarm", "aws-ecs", "gcp-cloudrun"}
+	targets = []string{"swarm", "aws-ecs", "gcp-cloudrun", "azure-containerapps"}
 	edges   = []string{"caddy", "nginx"}
 	tlsAll  = []string{"acme", "custom"}
 	alerts  = []string{"sentry", "none"}
@@ -97,7 +97,7 @@ func Wizard(p prompter.Prompter, current *codegenpb.LockInfra, a Answers) (*code
 	for _, name := range envs {
 		// Each environment deploys onto a target of its own kind: staging on your
 		// server, prod on AWS. --target answers it for every environment.
-		target, err := pick(p, a.Target, fmt.Sprintf("[%s] Target — swarm = your own server (Docker Swarm), aws-ecs = ECS Fargate + RDS, gcp-cloudrun = Cloud Run + Cloud SQL", name),
+		target, err := pick(p, a.Target, fmt.Sprintf("[%s] Target — swarm = your own server (Docker Swarm), aws-ecs = ECS Fargate + RDS, gcp-cloudrun = Cloud Run + Cloud SQL, azure-containerapps = Container Apps + Flexible Server", name),
 			targets, firstNonEmpty(prevEnvs[name].GetTargetKind(), current.GetTarget(), "swarm"))
 		if err != nil {
 			return nil, err
@@ -181,14 +181,25 @@ func askEnvironment(p prompter.Prompter, target, name string, prev *codegenpb.Lo
 	} else {
 		cloud := &codegenpb.LockInfraCloud{Region: a.Region, Account: a.Account}
 		if cloud.GetRegion() == "" {
-			if cloud.Region, err = p.Text(q("Region"), prev.GetCloud().GetRegion()); err != nil {
+			label := "Region"
+			if target == "azure-containerapps" {
+				label = "Region (one word, e.g. westeurope — `az account list-locations -o table`)"
+			}
+			if cloud.Region, err = p.Text(q(label), prev.GetCloud().GetRegion()); err != nil {
 				return nil, err
 			}
 		}
 		if cloud.GetAccount() == "" {
-			label := "AWS account id (optional)"
-			if target == "gcp-cloudrun" {
+			var label string
+			switch target {
+			case "aws-ecs":
+				label = "AWS account id (optional)"
+			case "gcp-cloudrun":
 				label = "GCP project id"
+			case "azure-containerapps":
+				label = "Azure subscription id (`az account show --query id -o tsv`)"
+			default:
+				return nil, fmt.Errorf("infra: no cloud account for target %q", target)
 			}
 			if cloud.Account, err = p.Text(q(label), prev.GetCloud().GetAccount()); err != nil {
 				return nil, err
@@ -222,8 +233,15 @@ func askBackups(p prompter.Prompter, q func(string) string, target string, prev 
 	if target != "swarm" {
 		label = "Database backups — the managed database's automated backups + point-in-time recovery"
 	}
-	on, err := pick(p, a.Backups, q(label), onOff, prevOn)
-	if err != nil {
+	on := "on"
+	var err error
+	if target == "azure-containerapps" {
+		// Flexible Server always keeps backups with point-in-time restore
+		// (7–35 days): there is no "off" to offer.
+		if a.Backups == "off" {
+			return nil, fmt.Errorf("infra: --backups off — Flexible Server always keeps its backups (7 to 35 days); leave it on")
+		}
+	} else if on, err = pick(p, a.Backups, q(label), onOff, prevOn); err != nil {
 		return nil, err
 	}
 	if on == "off" {

@@ -103,12 +103,13 @@ var root struct {
 	Template   templatecmd.Cmd   `cmd:"" help:"Print a commented example .proto for one w17 surface (domain|module|types|queries|mutations|business|rest|admin|events|subscribers|rpc|mcp|cli) — a 'show me how to annotate X' reference. Run 'template --list'."`
 
 	// --- Codegen / deploy targets (lock's generated_code[] declarations) ---
-	Target targetcmd.Cmd `cmd:"" help:"Declare what codegen emits + how it deploys — the lock's generated_code entries: client (FE clients), grpc-client (Go client pkg), business (business bundle), binary (composed binaries), ci (CI configs), scale (PROD replicas). All edit the signed lock. See 'target --help'."`
+	Target targetcmd.Cmd `cmd:"" help:"Declare what codegen emits + how it deploys — the lock's generated_code entries: client (FE clients), grpc-client (Go client pkg), business (business bundle), binary (composed binaries), ci (the build/deploy workflows + e2e CI configs), scale (PROD replicas). All edit the signed lock. See 'target --help'."`
 
 	// --- Infrastructure (where and how the project is deployed) ---
-	Infra  infracmd.Cmd  `cmd:"" help:"The project's infrastructure — swarm (your own servers), aws-ecs or gcp-cloudrun — its environments, edge, TLS, database backups and server setup. init / update prompt; show / remove. The next codegen renders deploy/<env>/."`
-	Ci     cicmd.Cmd     `cmd:"" help:"The automation that builds and deploys the declared infrastructure: GitHub workflows written by codegen into .github/workflows/w17-*.yaml. init / update prompt; show / remove."`
-	Deploy deploycmd.Cmd `cmd:"" help:"One person's shortcut for an MVP/PoC: mint the migrations, build the images, then ship them over SSH and run the blue/green deploy on a swarm environment's server (no registry), or apply an aws-ecs / gcp-cloudrun environment's Terraform. No CI. Always warns; the recommended way is 'w17ctl ci init' and the deploy workflow."`
+	Infra infracmd.Cmd `cmd:"" help:"The project's infrastructure — swarm (your own servers), aws-ecs, gcp-cloudrun or azure-containerapps — its environments, edge, TLS, database backups and server setup. init / update prompt; show / remove. The next codegen renders deploy/<env>/."`
+	// Deprecated: `target ci` (B35). Hidden; Run warns (cmd/deprecated.go).
+	Ci     cicmd.Cmd     `cmd:"" hidden:"" help:"Deprecated — use 'w17ctl target ci' (init / update / show / remove --workflows)."`
+	Deploy deploycmd.Cmd `cmd:"" help:"One person's shortcut for an MVP/PoC: mint the migrations, build the images, then ship them over SSH and run the blue/green deploy on a swarm environment's server (no registry), or apply an aws-ecs / gcp-cloudrun / azure-containerapps environment's Terraform. No CI. Always warns; the recommended way is the generated deploy workflow (see 'target --help')."`
 
 	// --- Code generation ---
 	// codegen generates EVERYTHING (gRPC stubs + the ACL / eventbus /
@@ -152,7 +153,7 @@ var root struct {
 	// --- Secrets & TLS ---
 	Sdk            sdkcmd.Cmd            `cmd:"" help:"Public sdk/go operations — move this project onto a new SDK release (update). Needs no local Go toolchain: the require + go.sum hashes are resolved from the module proxy."`
 	CodegenVersion codegenversioncmd.Cmd `cmd:"" name:"codegen-version" help:"Pin the codegen engine this project generates with — a release minor (v0.1, always its newest patch) or an exact release candidate. 'update --all' sets it to the minor of the SDK it pins."`
-	Secrets        secrets.Cmd           `cmd:"" help:"Production-secrets operations (age tier) — mint a project age keypair (init) and encrypt a plain .secrets into a committable .secrets.age (encrypt). The runtime decrypts when a key is present, reads plain otherwise: seamless dev, strong devops."`
+	Secrets        secrets.Cmd           `cmd:"" help:"An environment's secret and environment values, held by the console — the only place they live: set / unset / list / pull them, and fetch them at deploy (each service gets them as environment variables). Also field-key for CRYPTED_SECRET columns."`
 	Certs          certs.Cmd             `cmd:"" help:"Fill a directory with a local dev PKI (self-signed CA + CA-signed server leaf) for the internal-mesh TLS switch (W17_INTERNAL_TLS=on). Idempotent — never overwrites existing files. init seeds w17/certs/dev.local/ automatically; use this to refill or to scaffold a prod cert dir's missing material."`
 
 	// --- Issue reports ---
@@ -230,6 +231,7 @@ func Run(args []string) {
 		ctx.FatalIfErrorf(err)
 		return
 	}
+	warnDeprecated(ctx)
 	if err := ctx.Run(); err != nil {
 		// ONE place, because the refusals this explains come from every command
 		// that talks to a console, and a per-command hint is one somebody

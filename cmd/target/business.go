@@ -29,7 +29,7 @@ type BusinessCmd struct {
 // BusinessRemoveCmd implements `w17ctl target business remove --domain D`.
 type BusinessRemoveCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the bindings the project was initialised against."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the bindings the project was initialised against."`
 
 	Domain string `name:"domain" required:"" help:"Domain whose business_bundles[] entry to drop, as 'target business list' prints it."`
 }
@@ -52,15 +52,28 @@ func (c *BusinessRemoveCmd) Run() error {
 // env-var surface (parsed + validated server-side).
 type BusinessAddCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 
 	Domain   string   `name:"domain" required:"" help:"Domain whose business-tier facade services this bundle hosts (matches proto/domains/<domain>/.../business/)."`
-	Register string   `name:"register" required:"" placeholder:"PATH" help:"Go: module-relative import path of the package exposing RegisterBusiness(cfg, registry, clients) (e.g. domains/app/modules/<module>/business). Python: project-relative directory of the package whose w17.py defines register_business(cfg, registry, clients) (e.g. business/app). TypeScript: project-relative directory whose w17.ts exports registerBusiness(cfg, registry, clients) (e.g. business/app). Rust: project-relative directory of the crate whose src/main.rs hands register_business(cfg, registry, clients) to w17_business::main! (e.g. business/app); its last segment is the crate's package name."`
-	Env      []string `name:"env" placeholder:"SPEC" help:"Declared env var, repeatable. Format name[:type[:default[:description]]] — type is string|bool|int|secret (default string). 'secret' types it secret.String (redacting, OTel-excluded, → .secrets.example, no default). Note: a default containing ':' (e.g. a URL) needs hand-editing afterwards."`
+	Register string   `name:"register" required:"" placeholder:"PATH" help:"Go: project-relative directory of the package exposing RegisterBusiness(ctx, cfg, registry, clients) (e.g. <go root>/domains/app/modules/<module>/business; a project pinned to v0.1/v0.2 names it module-relative, domains/app/..., and its RegisterBusiness takes no ctx). Python: project-relative directory of the package whose w17.py defines register_business(cfg, registry, clients) (e.g. business/app). TypeScript: project-relative directory whose w17.ts exports registerBusiness(cfg, registry, clients) (e.g. business/app). Rust: project-relative directory of the crate whose src/main.rs hands register_business(cfg, registry, clients) to w17_business::main! (e.g. business/app); its last segment is the crate's package name."`
+	Env      []string `name:"env-var" placeholder:"SPEC" help:"Declared env var, repeatable. Format name[:type[:default[:description]]] — type is string|bool|int|secret (default string). 'secret' types it secret.String (redacting, OTel-excluded, → .secrets.example, no default). Note: a default containing ':' (e.g. a URL) needs hand-editing afterwards."`
+	// EnvOld is the deprecated spelling of --env-var (--env names an
+	// environment everywhere else); accepted until 0.4.
+	EnvOld   []string `name:"env" hidden:"" placeholder:"SPEC" help:"Deprecated — use --env-var."`
 	Language string   `name:"language" placeholder:"LANG" default:"go" help:"Language the business tier is written in: go (default), python, typescript or rust. A python, typescript or rust tier is generated as data (w17-business.json + descriptors.binpb) and runs as its own container on that language's business SDK, beside a generated Go companion that serves it the egress clients and file stores (folded into the composed binary when the domain has one)."`
 }
 
+// envVarsFromDeprecated folds the deprecated --env into --env-var.
+func envVarsFromDeprecated(envVar, old []string) []string {
+	if len(old) == 0 {
+		return envVar
+	}
+	core.Deprecated("`target business --env`", "--env-var (--env names an environment everywhere else)")
+	return append(envVar, old...)
+}
+
 func (c *BusinessAddCmd) Run() error {
+	c.Env = envVarsFromDeprecated(c.Env, c.EnvOld)
 	// Cheap pre-flight (the console re-validates authoritatively).
 	if strings.TrimSpace(c.Domain) == "" {
 		return fmt.Errorf("business add: --domain required")
@@ -143,8 +156,9 @@ func (c *BusinessAddCmd) Run() error {
 	// write.
 	fmt.Fprintf(core.Stdout, "\n  Next: write %s — it is YOUR code, not generated.\n", reg)
 	fmt.Fprintf(core.Stdout, "  The bundle imports it and calls:\n")
-	fmt.Fprintf(core.Stdout, "      func RegisterBusiness(cfg *EnvConfig, registry HandlerRegistry, clients ClientSet) error\n")
-	fmt.Fprintf(core.Stdout, "  (the three types come from the generated gen package for %s).\n", c.Domain)
+	fmt.Fprintf(core.Stdout, "      func RegisterBusiness(ctx context.Context, cfg *EnvConfig, registry HandlerRegistry, clients ClientSet) error\n")
+	fmt.Fprintf(core.Stdout, "  (the three types come from the generated gen package for %s; its gentest\n", c.Domain)
+	fmt.Fprintf(core.Stdout, "  package fakes them for your tests. A project pinned to v0.1/v0.2 drops ctx).\n")
 	fmt.Fprintf(core.Stdout, "  Until it exists, `w17ctl codegen` succeeds and the bundle does not compile.\n")
 	return nil
 }
@@ -160,22 +174,24 @@ func (c *BusinessAddCmd) Run() error {
 // was the previous one.
 type BusinessSetCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the bindings the project was initialised against."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the bindings the project was initialised against."`
 
 	Domain   string   `name:"domain" required:"" help:"Domain whose entry to rewrite. Must already exist — 'target business add' creates one."`
 	Register string   `name:"register" placeholder:"PATH" help:"New register: for Go the module-RELATIVE import path of the package exposing RegisterBusiness, for Python the project-relative directory holding w17.py, for TypeScript the one holding w17.ts, for Rust the crate's directory. Empty leaves the current one (required when --language switches to or from go)."`
-	Env      []string `name:"env" placeholder:"SPEC" help:"Declared env var, repeatable. Passing any --env REPLACES the whole list; pass --clear-env to empty it. Format name[:type[:default[:description]]]."`
-	ClearEnv bool     `name:"clear-env" help:"Set the env list to empty. Without this, omitting --env leaves the current list alone — the two are different intents and a list that cannot be cleared is the same one-way door this command exists to open."`
+	Env      []string `name:"env-var" placeholder:"SPEC" help:"Declared env var, repeatable. Passing any --env-var REPLACES the whole list; pass --clear-env to empty it. Format name[:type[:default[:description]]]."`
+	EnvOld   []string `name:"env" hidden:"" placeholder:"SPEC" help:"Deprecated — use --env-var."`
+	ClearEnv bool     `name:"clear-env" help:"Set the env list to empty. Without this, omitting --env-var leaves the current list alone — the two are different intents and a list that cannot be cleared is the same one-way door this command exists to open."`
 	Language string   `name:"language" placeholder:"LANG" help:"New business language: go, python, typescript or rust. Empty leaves the current one. A change to or from go needs --register too: go reads it as an import path, the others as a directory."`
 }
 
 func (c *BusinessSetCmd) Run() error {
+	c.Env = envVarsFromDeprecated(c.Env, c.EnvOld)
 	if strings.TrimSpace(c.Domain) == "" {
 		return fmt.Errorf("business set: --domain required")
 	}
 	replaceEnv := len(c.Env) > 0 || c.ClearEnv
 	if strings.TrimSpace(c.Register) == "" && !replaceEnv && strings.TrimSpace(c.Language) == "" {
-		return fmt.Errorf("business set: nothing to set — pass --register, --env, --clear-env, or --language")
+		return fmt.Errorf("business set: nothing to set — pass --register, --env-var, --clear-env, or --language")
 	}
 	if err := core.EditLockOnDisk("business set", c.Console, c.LockPath, &codegenpb.LockEditIntent{
 		Intent: &codegenpb.LockEditIntent_SetBusinessBundle{
@@ -209,7 +225,7 @@ func (c *BusinessSetCmd) Run() error {
 // BusinessListCmd implements `w17ctl target business list`.
 type BusinessListCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *BusinessListCmd) Run() error {

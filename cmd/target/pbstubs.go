@@ -23,7 +23,28 @@ import (
 // The console owns the lock. This treats w17/lock.yaml as opaque
 // bytes; the edit goes through EditLock (which validates + re-signs).
 type PbStubsCmd struct {
-	Set PbStubsSetCmd `cmd:"" help:"Set the on-disk root and/or import prefix for a language's pb stubs. Re-signs on save."`
+	Set    PbStubsSetCmd    `cmd:"" help:"Set the on-disk root and/or import prefix for a language's pb stubs. Re-signs on save."`
+	Remove PbStubsRemoveCmd `cmd:"" help:"Drop a language's pb_stubs[] entry. From codegen 0.3 a Go project needs none: its stubs are always written to the w17/stubs module, and the entry only keeps the deprecated srcgo/gen copy. The tree already on disk is yours to delete. Re-signs on save."`
+}
+
+// PbStubsRemoveCmd implements `w17ctl target pb-stubs remove`.
+type PbStubsRemoveCmd struct {
+	Language string `name:"language" default:"go" help:"Which pb_stubs entry to drop."`
+	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional."`
+}
+
+func (c *PbStubsRemoveCmd) Run() error {
+	if err := core.EditLockOnDisk("pb-stubs remove", c.Console, c.LockPath, &codegenpb.LockEditIntent{
+		Intent: &codegenpb.LockEditIntent_RemovePbStub{
+			RemovePbStub: &codegenpb.RemovePbStubIntent{Language: c.Language},
+		},
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(core.Stdout, "pb-stubs remove: %s (%s) — the next codegen stops writing that copy; the tree already on disk is yours to delete\n",
+		c.Language, c.LockPath)
+	return nil
 }
 
 // PbStubsSetCmd implements `w17ctl target pb-stubs set`.
@@ -32,7 +53,7 @@ type PbStubsSetCmd struct {
 	OutputRoot string `name:"output-root" placeholder:"DIR" help:"Project-relative dir the stubs are written to. Empty keeps the derivation from 'stubs' (<stubs>/pb)."`
 	Package    string `name:"package" placeholder:"IMPORT" help:"Go IMPORT prefix the stubs carry, e.g. github.com/acme/app/w17gen/pb. This is the module identity — set it whenever the stubs root is not the conventional one."`
 	LockPath   string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console    string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional."`
+	Console    string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional."`
 }
 
 func (c *PbStubsSetCmd) Run() error {

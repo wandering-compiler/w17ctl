@@ -39,6 +39,11 @@ import (
 // `ts/vX`.
 const Repo = "https://github.com/wandering-compiler/sdk"
 
+// BuildImage is the toolchain every image that compiles the Rust business SDK
+// starts from: the business tier's build stage, and the one w17ctl extracts
+// its sentences in.
+const BuildImage = "rust:1-bookworm"
+
 // Dir is the SDK's directory inside Repo: the runtime crate, and the
 // workspace whose member `build/` is the build helper.
 const Dir = "rs/w17-business"

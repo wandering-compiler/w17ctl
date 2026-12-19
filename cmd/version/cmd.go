@@ -42,15 +42,10 @@ func (c *Cmd) Run() error {
 	return nil
 }
 
-// check reports the newest release, via the SAME resolver `update` uses —
-// the installer's `--print-version`.
-//
-// Not a second implementation, deliberately: the installer's awk key exists
-// because a naive "take the API's first row" once installed an older rc than
-// the one available, and that build carried a security defect the newer one
-// fixed. A `version --check` that answered from its own reading of the API
-// could disagree with what `update` would actually install, which is a worse
-// failure than not offering the check at all.
+// check reports the newest release, via the SAME resolver `update` uses
+// (its --print-version): a `version --check` that answered from its own
+// reading of the API could disagree with what `update` would actually
+// install, which is a worse failure than not offering the check at all.
 //
 // A failure here is REPORTED, not fatal: `version`'s job is to say what this
 // binary is, and it has already done that by the time this runs. An
@@ -64,7 +59,7 @@ func (c *Cmd) check() error {
 	latest := strings.TrimSpace(out)
 	switch {
 	case latest == "":
-		fmt.Fprintf(core.Stdout, "  latest:  (the installer resolved no release)\n")
+		fmt.Fprintf(core.Stdout, "  latest:  (no release resolved)\n")
 	case latest == core.Version:
 		fmt.Fprintf(core.Stdout, "  latest:  %s — up to date\n", latest)
 	case core.Version == "":

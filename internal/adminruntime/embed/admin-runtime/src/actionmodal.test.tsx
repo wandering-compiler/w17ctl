@@ -103,6 +103,21 @@ describe("the request ActionModal builds", () => {
     });
   });
 
+  // A field typed into and then cleared is not sent either: "" is no value the gateway
+  // takes for an enum or a number extra, and for a string it is the same request.
+  it("omits an extra field the operator cleared", async () => {
+    renderModal({ fields: ["reason", "status"] });
+    await userEvent.type(screen.getByLabelText(/reason/i), "fraud");
+    await userEvent.type(screen.getByLabelText(/status/i), "x");
+    await userEvent.clear(screen.getByLabelText(/status/i));
+    await userEvent.click(submitButton());
+
+    expect(apiPost).toHaveBeenCalledWith("/admin/api/action/Wallets/freeze", {
+      ids: ["r1", "r2"],
+      reason: "fraud",
+    });
+  });
+
   // The spec contract declares `fields` present and the generator emits `[]`, but an
   // older bundle can carry JSON null — "a TypeError the moment the modal opens",
   // which the `?? []` exists to stop. Nothing was asserting it.

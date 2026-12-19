@@ -34,7 +34,7 @@ import (
 // manifest / placeholder logic client-side.
 type GenPbCmd struct {
 	Dir     string `arg:"" optional:"" name:"dir" default:"." help:"Plugin source directory (holds plugin.yaml + proto/ + src/). Default: current directory."`
-	Console string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console CodegenService. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console CodegenService. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 	// CodegenVersion is the engine the stubs are generated with, in the
 	// shape a lock's codegen_version takes. A plugin has no lock to pin it in.
 	CodegenVersion string `name:"codegen-version" placeholder:"VERSION" help:"The codegen engine to generate the stubs with: a release minor (v0.1) or an exact release candidate (v0.2.0-rc.3) the console carries — no opt-in is needed, the stubs are your own. Default: the console's newest release."`

@@ -32,23 +32,27 @@ import (
 // Cmd is `w17ctl deploy`.
 type Cmd struct {
 	Env         string   `name:"env" required:"" help:"The environment to deploy (deploy/<env>/)."`
+	From        string   `name:"from" placeholder:"ENV" help:"swarm, 0.3: promote — run the environment's deploy workflow on the images ENV runs (its last recorded release), nothing built. Needs the GitHub CLI (gh), signed in to the repository."`
 	Expect      string   `name:"expect" placeholder:"FINGERPRINT" help:"swarm: deploy only if the server still holds the state w17ctl infra plan printed (its fingerprint) — refuses when someone deployed in between."`
-	StateBucket string   `name:"state-bucket" env:"TF_STATE_BUCKET" help:"aws-ecs / gcp-cloudrun: the Terraform state bucket (deploy/<env>/terraform/bootstrap created it)."`
+	StateBucket string   `name:"state-bucket" env:"TF_STATE_BUCKET" help:"aws-ecs / gcp-cloudrun: the Terraform state bucket; azure-containerapps: <storage account>/<container> (deploy/<env>/terraform/bootstrap created it, its output state)."`
 	WithTests   bool     `name:"with-tests" help:"Run the e2e suite (w17ctl test) first; a red suite stops the deploy."`
 	AllowDirty  bool     `name:"allow-dirty" help:"Deploy a tree with uncommitted changes (the images are then tagged as dirty)."`
 	BuildFlags  []string `name:"build-flag" placeholder:"FLAG" help:"Passed to every docker build, e.g. --build-flag=--build-arg=X=1. Repeatable."`
 	LockPath    string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console     string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console     string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 
 	// lockPinned: migrate generate changed the lock, which then wants a commit.
 	lockPinned bool
+
+	// stackDir is the environment's directory on its servers (stackship.StackDir).
+	stackDir string
 }
 
 const warning = `
 ⚠  w17ctl deploy is a SHORTCUT for one person's MVP or proof of concept, not the recommended
    way to deploy. The migrations it pins and the images it ships come from this laptop, not from
    a reviewed commit on a release branch, and no CI run records what went out. For anything
-   other people rely on: ` + "`w17ctl ci init`" + ` and the deploy workflow.
+   other people rely on: ` + "`w17ctl target ci init`" + ` and the deploy workflow.
 `
 
 // run is the seam the tests replace: every local program (git, docker,
@@ -70,7 +74,9 @@ const fetchTokenVar = stackship.FetchTokenVar
 var fetchEnv = stackship.FetchEnv
 
 func (c *Cmd) Run() error {
-	fmt.Fprint(core.Stdout, warning)
+	if c.From == "" {
+		fmt.Fprint(core.Stdout, warning)
+	}
 	abs, err := filepath.Abs(c.LockPath)
 	if err != nil {
 		return err
@@ -89,18 +95,22 @@ func (c *Cmd) Run() error {
 	if env == nil {
 		return fmt.Errorf("deploy: no environment %q (`w17ctl infra show`)", c.Env)
 	}
+	c.stackDir = stackship.StackDir(env)
 	kind := env.GetTargetKind()
+	if c.From != "" {
+		return c.promote(root, env, view.GetInfra().GetEnvironments())
+	}
 	var target remote.Target
 	ssh := env.GetHost().GetSsh()
 	switch kind {
 	case "swarm":
 		if ssh == "" {
-			return fmt.Errorf("deploy: environment %q names no server — `w17ctl infra set targets.%s.ssh=root@<server>`, then `w17ctl infra setup --env %s`", c.Env, env.GetTarget(), c.Env)
+			return fmt.Errorf("deploy: environment %q names no server — `w17ctl infra set targets.%s.swarm.ssh=root@<server>`, then `w17ctl infra setup --env %s`", c.Env, env.GetTarget(), c.Env)
 		}
 		if target, err = remote.Parse(ssh); err != nil {
 			return fmt.Errorf("deploy: %w", err)
 		}
-	case "aws-ecs", "gcp-cloudrun":
+	case "aws-ecs", "gcp-cloudrun", "azure-containerapps":
 		if c.Expect != "" {
 			return fmt.Errorf("deploy: --expect is a swarm fingerprint; on %s the Terraform state is the lock (`w17ctl infra plan` shows its plan)", kind)
 		}
@@ -231,7 +241,7 @@ func (c *Cmd) Run() error {
 		return c.deployCloud(root, envDir, kind, env, view, valuesDir, sha, dirty)
 	}
 	if c.Expect != "" {
-		fp, err := target.Fingerprint("/opt/stack/" + c.Env)
+		fp, err := target.Fingerprint(c.stackDir)
 		if err != nil {
 			return fmt.Errorf("deploy: %w", err)
 		}
@@ -297,7 +307,7 @@ func (c *Cmd) Run() error {
 		return fmt.Errorf("deploy: loading the images on %s: %w", ssh, err)
 	}
 
-	stack := "/opt/stack/" + c.Env
+	stack := c.stackDir
 	step("the stack's files")
 	if err := stackship.SendFiles(run, target, root, envDir, stack); err != nil {
 		return fmt.Errorf("deploy: %w", err)
@@ -370,7 +380,7 @@ func fingerprints(out string) []string {
 // fingerprints. It returns the fingerprints minted there that this server
 // reads.
 func (c *Cmd) deployMachine(m remote.Machine, prefix, tag, pgTag string, refs, mainFP []string, valuesDir string) ([]string, error) {
-	stack := "/opt/stack/" + c.Env
+	stack := c.stackDir
 	var ship []string
 	for _, name := range m.Images {
 		ref := prefix + "/" + name + ":" + tag
@@ -654,4 +664,41 @@ func (c *Cmd) deployed(tag, where string) string {
 		return fmt.Sprintf("\ndeployed %s (%s) to %s — commit the lock: migrate generate pinned new migrations in it.\n", tag, c.Env, where)
 	}
 	return fmt.Sprintf("\ndeployed %s (%s) to %s.\n", tag, c.Env, where)
+}
+
+// promote runs the environment's deploy workflow with its `from` input: the
+// images another environment runs, by the release its own deploy recorded —
+// nothing is built here or there (decision
+// environments-as-tiers-on-shared-servers §3). It goes through the workflow,
+// not this laptop: the release record and the registry token are GitHub's.
+func (c *Cmd) promote(root string, env *codegenpb.LockInfraEnvironment, all []*codegenpb.LockInfraEnvironment) error {
+	if env.GetTargetKind() != "swarm" {
+		return fmt.Errorf("deploy --from: %s is a %s environment — promotion is swarm's", c.Env, env.GetTargetKind())
+	}
+	if c.From == c.Env {
+		return fmt.Errorf("deploy --from: %s is the environment being deployed — name the one it promotes from", c.From)
+	}
+	if c.Expect != "" || c.WithTests || c.AllowDirty || len(c.BuildFlags) > 0 {
+		return errors.New("deploy --from: --expect, --with-tests, --allow-dirty and --build-flag are a laptop deploy's; a promotion builds and tests nothing (the source environment's deploy did)")
+	}
+	var from *codegenpb.LockInfraEnvironment
+	var names []string
+	for _, e := range all {
+		if e.GetName() != c.Env && e.GetTargetKind() == "swarm" {
+			names = append(names, e.GetName())
+		}
+		if e.GetName() == c.From {
+			from = e
+		}
+	}
+	if from == nil || from.GetTargetKind() != "swarm" {
+		return fmt.Errorf("deploy --from: %q is not a swarm environment of this project (%s)", c.From, strings.Join(names, ", "))
+	}
+	workflow := "w17-deploy-" + c.Env + ".yaml"
+	fmt.Fprintf(core.Stdout, "Promoting to %s the release %s runs: the %s workflow, input from=%s.\n", c.Env, c.From, workflow, c.From)
+	if err := run(nil, core.Stdout, root, "gh", "workflow", "run", workflow, "-f", "from="+c.From); err != nil {
+		return fmt.Errorf("deploy --from: gh workflow run %s: %w — or run it from Actions → Deploy %s → Run workflow, with from: %s (the workflow is 0.3's: `w17ctl target ci init` writes it)", workflow, err, c.Env, c.From)
+	}
+	fmt.Fprintf(core.Stdout, "Started — `gh run watch` follows it.\n")
+	return nil
 }

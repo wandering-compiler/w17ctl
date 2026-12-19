@@ -21,6 +21,7 @@ import (
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wandering-compiler/w17ctl/internal/adminruntime"
 	"github.com/wandering-compiler/w17ctl/internal/core"
@@ -29,6 +30,7 @@ import (
 	"github.com/wandering-compiler/w17ctl/internal/gofmtc"
 	"github.com/wandering-compiler/w17ctl/internal/guidestamp"
 	"github.com/wandering-compiler/w17ctl/internal/scaffold"
+	"github.com/wandering-compiler/sdk/go/lib/i18n/catalogbake"
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
 	"github.com/wandering-compiler/sdk/go/tooling/certgen"
 	"github.com/wandering-compiler/sdk/go/tooling/migrate"
@@ -193,33 +195,70 @@ func mergeGoModReplaces(newContents []byte, existingPath string) ([]byte, error)
 }
 
 // readExistingPo gathers the project's current on-disk i18n catalogs under
-// `<root>/<languagesDir>/` as upload payload — the server merges them with the
-// freshly harvested scaffolds (translator msgstrs survive) and bakes the
-// result into i18n.ts, so the .po merge runs server-side. Relative paths are
+// `<root>/<languagesDir>/` as upload payload, for an engine older than v0.3:
+// it merges them with the freshly harvested scaffolds (translator msgstrs
+// survive) and bakes the result into i18n.ts. A v0.3+ engine is sent none of
+// this — the catalogs stay here, and mergeAndBakeCatalogs does that work on
+// this machine (clientMergesCatalogs decides which). Relative paths are
 // project-root-relative (where the server stages them). Best-effort: a missing
 // tree / unreadable file yields nothing (first codegen has no catalogs yet).
 func readExistingPo(root, languagesDir string) []*codegenpb.GeneratedFile {
+	var out []*codegenpb.GeneratedFile
+	for _, rel := range listCatalogPaths(root, languagesDir) {
+		body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			continue
+		}
+		out = append(out, &codegenpb.GeneratedFile{RelativePath: rel, Contents: body})
+	}
+	return out
+}
+
+// listCatalogPaths names the `.po` files under `<root>/<languagesDir>/`,
+// project-root-relative, in walk order — names only, which is all a v0.3+
+// engine is told about the catalogs.
+func listCatalogPaths(root, languagesDir string) []string {
 	if languagesDir == "" {
 		return nil
 	}
 	base := filepath.Join(root, filepath.FromSlash(languagesDir))
-	var out []*codegenpb.GeneratedFile
+	var out []string
 	_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".po") {
-			return nil
-		}
-		body, rerr := os.ReadFile(path)
-		if rerr != nil {
 			return nil
 		}
 		rel, rerr := filepath.Rel(root, path)
 		if rerr != nil {
 			return nil
 		}
-		out = append(out, &codegenpb.GeneratedFile{RelativePath: filepath.ToSlash(rel), Contents: body})
+		out = append(out, filepath.ToSlash(rel))
 		return nil
 	})
 	return out
+}
+
+// mergeAndBakeCatalogs finishes, on this machine, the catalog work a v0.3+
+// engine leaves to the client (GenerateProjectRequest.client_merges_po): each
+// `.po` scaffold marked po_merge is merged into the catalog on disk, and each
+// catalog placeholder marked catalog_bake gets the table baked from the merged
+// catalogs. The SDK's catalogbake does both, with the code the engine itself
+// bakes with, so the tree is the one an older engine would have written. It
+// runs before the writes are checked or applied, and touches nothing on disk.
+func mergeAndBakeCatalogs(root string, writes []*codegenpb.GeneratedFile) error {
+	return catalogbake.Apply(writes, func(rel string) ([]byte, bool, error) {
+		target, err := containedJoin(root, rel)
+		if err != nil {
+			return nil, false, err
+		}
+		body, err := os.ReadFile(target)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return body, true, nil
+	})
 }
 
 // containedJoin joins a SERVER-SUPPLIED relative op path under root, rejecting
@@ -246,6 +285,10 @@ func containedJoin(root, rel string) (string, error) {
 		if strings.EqualFold(seg, ".git") {
 			return "", fmt.Errorf("server op path %q is inside .git/ — generated output never goes there", rel)
 		}
+	}
+	// Nor an assistant's, editor's or tool's configuration (confinement.go).
+	if why := refusedConfigPath(rel); why != "" {
+		return "", fmt.Errorf("server op path %q refused: %s, and generated output never goes there", rel, why)
 	}
 	return dst, nil
 }
@@ -330,6 +373,9 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	if err != nil {
 		return err
 	}
+	if err := refuseSdkOfAnotherLine(root, sdkVersion); err != nil {
+		return err
+	}
 
 	addr, err := core.ResolveConsoleAddr(console)
 	if err != nil {
@@ -402,57 +448,70 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 			filepath.Join(root, genDir, "go.mod"))
 	}
 
-	// w17/infra.yaml — the project's infrastructure. Its bytes travel as they
-	// are; the console decodes and validates them and renders deploy/.
-	infraYAML, err := core.ReadInfra(filepath.Join(root, "w17", "lock.yaml"))
-	if err != nil {
-		return fmt.Errorf("codegen: %w", err)
-	}
-	// No proto is a project that runs only its infrastructure — its websites,
-	// say: w17/infra.yaml is then all there is to generate from, and the
-	// project has no proto tree at all.
-	var files []*codegenpb.ProtoFile
-	if _, statErr := os.Stat(filepath.Join(root, protoDir)); statErr == nil || len(infraYAML) == 0 {
-		if files, err = readProtoTree(root, protoDir); err != nil {
-			return err
+	// gather reads every input of a run from the checkout. It runs before the
+	// run, and again after one that finished: the run rewrites some of its own
+	// inputs (the signed lock, the go.mod pins, the merged catalogs, the e2e
+	// skeletons), and the next run compares against what it will read then.
+	gather := func() (*runInputs, error) {
+		lockYaml, err := os.ReadFile(filepath.Join(root, "w17", "lock.yaml"))
+		if err != nil {
+			return nil, fmt.Errorf("codegen: read lock: %w", err)
 		}
-	}
-	if err := checkPluginEngines(root, protoDir, view.GetCodegenVersion()); err != nil {
-		return err
-	}
-	if len(files) == 0 && len(infraYAML) == 0 {
-		return fmt.Errorf("no .proto files found under %s, and no w17/infra.yaml — a project generates its API from proto, or only its infrastructure (websites) from w17/infra.yaml", filepath.Join(root, protoDir))
-	}
+		// w17/infra.yaml — the project's infrastructure. Its bytes travel as they
+		// are; the console decodes and validates them and renders deploy/.
+		infraYAML, err := core.ReadInfra(filepath.Join(root, "w17", "lock.yaml"))
+		if err != nil {
+			return nil, fmt.Errorf("codegen: %w", err)
+		}
+		// No proto is a project that runs only its infrastructure — its websites,
+		// say: w17/infra.yaml is then all there is to generate from, and the
+		// project has no proto tree at all.
+		var files []*codegenpb.ProtoFile
+		if _, statErr := os.Stat(filepath.Join(root, protoDir)); statErr == nil || len(infraYAML) == 0 {
+			if files, err = readProtoTree(root, protoDir); err != nil {
+				return nil, err
+			}
+		}
 
-	// dep_versions + the gen Go tree + w17_path are the ONLY inputs the server
-	// can't see: the consumer's pinned library versions (read from the local
-	// go.mod), the hand-written Go tree the project-map's cross-domain edges
-	// parse, and the co-dev W17_WANDERING_COMPILER_PATH replace-dir env.
-	depVersions, err := readDepVersions(root, genDir)
-	if err != nil {
-		return fmt.Errorf("read dep versions: %w", err)
-	}
-	// The gen-dir go.mod — the business-bundle generator reads its grpc pin +
-	// sdk/go layout from it (more than dep_versions captures). Best-effort.
-	genGoMod, _ := os.ReadFile(filepath.Join(root, genDir, "go.mod"))
-	// The current on-disk .po catalogs — the server merges them with the
-	// freshly harvested scaffolds (translator msgstrs survive) and bakes the
-	// result into i18n.ts. The .po merge thus runs server-side now.
-	existingPo := readExistingPo(root, languagesDir)
-	// The hand-written Go never leaves this machine: what goes is its
-	// projection (readGenGoFiles), and the sentences it could not read are
-	// warned about here.
-	genFiles, genWarnings := readGenGoFiles(root, genDir)
+		// dep_versions + the gen Go tree + w17_path are the ONLY inputs the server
+		// can't see: the consumer's pinned library versions (read from the local
+		// go.mod), the hand-written Go tree the project-map's cross-domain edges
+		// parse, and the co-dev W17_WANDERING_COMPILER_PATH replace-dir env.
+		depVersions, err := readDepVersions(root, genDir)
+		if err != nil {
+			return nil, fmt.Errorf("read dep versions: %w", err)
+		}
+		// The gen-dir go.mod — the business-bundle generator reads its grpc pin +
+		// sdk/go layout from it (more than dep_versions captures). Best-effort.
+		genGoMod, _ := os.ReadFile(filepath.Join(root, genDir, "go.mod"))
+		// The current on-disk .po catalogs, for an engine older than v0.3 — it
+		// merges them with the freshly harvested scaffolds (translator msgstrs
+		// survive) and bakes the result into i18n.ts. A v0.3+ engine is sent none
+		// of it (clusterRun.stream clears it): the catalogs stay on this machine
+		// and mergeAndBakeCatalogs does that work here.
+		existingPo := readExistingPo(root, languagesDir)
+		// The hand-written Go never leaves this machine: what goes is its
+		// projection (readGenGoFiles), and the sentences it could not read are
+		// warned about here.
+		genFiles, genWarnings := readGenGoFiles(root, genDir)
+		// The same for a tier written in Python, TypeScript or Rust: its SDK's
+		// extractor reads the sentences here, in a container, and only they go.
+		pinned := sdkVersion
+		if pinned == "" {
+			if lk, lkErr := lockfile.Load(filepath.Join(root, "w17", "lock.yaml")); lkErr == nil {
+				pinned = lk.SdkVersion
+			}
+		}
+		w17PathForMsgids, _ := core.CoDevPath(root)
+		bizFiles, bizWarnings := readBusinessMsgids(context.Background(), extractRunnerFn, root, genDir, pinned, w17PathForMsgids, view.GetBusinessBundles())
+		genFiles = append(genFiles, bizFiles...)
+		genWarnings = append(genWarnings, bizWarnings...)
 
-	w17Path, err := core.CoDevPath(root)
-	if err != nil {
-		return err
-	}
-	run := &clusterRun{
-		placer:     core.PlacerFn(conn),
-		lock:       lockYaml,
-		protoLines: countProtoLines(files),
-		header: &codegenpb.GenerateProjectRequest{
+		w17Path, err := core.CoDevPath(root)
+		if err != nil {
+			return nil, err
+		}
+		header := &codegenpb.GenerateProjectRequest{
 			GoModule:    goModule,
 			GenDir:      genDir,
 			ServicesDir: servicesDir,
@@ -474,14 +533,77 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 			// cannot see the disk.
 			Dockerfiles:       readDockerfiles(root, genDir, servicesDir),
 			DockerfilesListed: true,
-		},
-		files:          files,
-		genFiles:       genFiles,
+		}
+		return &runInputs{lock: lockYaml, header: header, files: files, genFiles: genFiles, genWarnings: genWarnings, infra: infraYAML, w17Path: w17Path}, nil
+	}
+	in, err := gather()
+	if err != nil {
+		return err
+	}
+	if err := checkPluginEngines(root, protoDir, view.GetCodegenVersion()); err != nil {
+		return err
+	}
+	// An import that installs OpenTelemetry into a 0.3 binary compiles and
+	// fails nothing: refused here, where the source is (otelfree_gate.go).
+	if err := checkHandWrittenOTel(root, genDir, view.GetCodegenVersion()); err != nil {
+		return core.GateFailed(err)
+	}
+	// Request metadata through grpc-go's API reads and sends nothing in a
+	// process whose SDK keeps it typed: refused here, where the source is
+	// (reqmeta_gate.go) — for a project generating with such an engine only.
+	if err := checkHandWrittenRequestMetadata(root, genDir, view.GetCodegenVersion()); err != nil {
+		return core.GateFailed(err)
+	}
+	if len(in.files) == 0 && len(in.infra) == 0 {
+		return fmt.Errorf("no .proto files found under %s, and no w17/infra.yaml — a project generates its API from proto, or only its infrastructure (websites) from w17/infra.yaml", filepath.Join(root, protoDir))
+	}
+	genWarnings, w17Path := in.genWarnings, in.w17Path
+	run := &clusterRun{
+		placer:         core.PlacerFn(conn),
+		lock:           in.lock,
+		protoLines:     countProtoLines(in.files),
+		header:         in.header,
+		files:          in.files,
+		genFiles:       in.genFiles,
 		retries:        retries,
 		out:            core.Stdout,
 		root:           root,
 		codegenVersion: view.GetCodegenVersion(),
 		sdkVersion:     buildSdkVersion(root, sdkVersion),
+	}
+	// Nothing changed since the last run, and the checkout still holds what
+	// it left: the same engine would write the same bytes, so no worker is
+	// called (uptodate.go).
+	engine := view.GetEngineVersion()
+	keyOf := func(in *runInputs) string {
+		// The header's force is not an input: the engine ignores it, and a
+		// --force run's output is that of any other.
+		header := proto.Clone(in.header).(*codegenpb.GenerateProjectRequest)
+		header.Force = false
+		k, kerr := runKey(runKeyInputs{engine: engine, client: core.Version, gofmt: string(gofmtMode),
+			sdkVersion: buildSdkVersion(root, sdkVersion), lock: in.lock, header: header, files: in.files, genFiles: in.genFiles})
+		if kerr != nil {
+			return ""
+		}
+		return k
+	}
+	// --force writes everything and --adopt-gitignore may create a file, so
+	// neither is skipped; both still record the run for the next one.
+	canKey := keyable(engine, core.Version, w17Path)
+	if canKey && !force && !adoptGitignore {
+		if same, prior := upToDate(root, keyOf(in)); same {
+			fmt.Fprintln(core.Stdout, "codegen: up to date — nothing changed since the last run (`w17ctl codegen --force` writes everything again)")
+			printCodegenWarnings(core.Stdout, prior)
+			return nil
+		}
+	}
+	explainIndex(core.Stdout, loadIndex(root, engine, in.lock), in)
+	// A partial run: the engine regenerates only what the change touches.
+	// --force and --adopt-gitignore write everything, so they send none.
+	if canKey && !force && !adoptGitignore {
+		run.priorIndex = priorIndex(root, engine, in.lock)
+		// What the engine already has goes by its hash alone (index.go).
+		run.omit = omittable(loadIndex(root, engine, in.lock), in)
 	}
 	res, runErr := run.run()
 	if runErr != nil {
@@ -501,6 +623,19 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	// the stream, and through the same write path (applyWriteOps always
 	// overwrites it).
 	writes := res.writes
+	// The areas the run kept, as the checkout holds them.
+	keptFiles, err := keptWrites(root, res.index)
+	if err != nil {
+		return err
+	}
+	writes = append(writes, keptFiles...)
+	// A v0.3+ engine sent `.po` scaffolds and catalog placeholders: merge and
+	// bake them here, before anything below compares or writes a byte.
+	if res.clientMergesPo {
+		if err := mergeAndBakeCatalogs(root, writes); err != nil {
+			return fmt.Errorf("codegen: %w", err)
+		}
+	}
 	writes = append(writes, &codegenpb.GeneratedFile{RelativePath: lockPath, Contents: res.signedLock})
 	// The workflows of a project in a directory of its repository go to the
 	// repository's root (repoworkflows.go), checked before anything is written.
@@ -554,7 +689,37 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	// Recorded once more on the way out, whatever the outcome: a later step
 	// may rewrite an output it owns, and the record must hold what codegen
 	// LEFT, or the next run refuses codegen's own file.
-	defer recordWrittenManifest(root, writes)
+	//
+	// A run that finishes also records what it was computed from, for the
+	// next one to compare (recordLastRun) — after the record of its files,
+	// which it is checked against.
+	succeeded := false
+	var external, finalWarnings []string
+	if repoWF != nil {
+		for _, f := range repoWF.files {
+			external = append(external, filepath.Join(repoWF.repoRoot, filepath.FromSlash(workflowsDir),
+				strings.TrimPrefix(filepath.ToSlash(f.GetRelativePath()), workflowsDir)))
+		}
+	}
+	defer func() {
+		recordWrittenManifest(root, writes)
+		if !succeeded || !canKey {
+			// No index describes a run that did not finish or cannot be keyed.
+			recordIndex(root, "", nil, nil, nil, core.Stdout)
+			return
+		}
+		// The key the NEXT run computes when nothing changes: the inputs as
+		// this run left them.
+		after, err := gather()
+		if err != nil {
+			recordIndex(root, "", nil, nil, nil, core.Stdout)
+			return
+		}
+		if key := keyOf(after); key != "" {
+			recordLastRun(root, key, writes, external, finalWarnings, core.Stdout)
+		}
+		recordIndex(root, engine, after.lock, res.index, after, core.Stdout)
+	}()
 
 	// Vendor the admin SPA runtime (public @w17/admin-runtime, embedded in
 	// this client) into <w17>/admin-runtime/ whenever the project HAS an
@@ -577,6 +742,9 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	// backend address naming a service no compose of this run defines is
 	// reported too.
 	warnings = append(warnings, staleBackendAddrWarnings(root, writes)...)
+	// And a telemetry endpoint of an older contract (OTLP/gRPC 4317, or one
+	// set where 0.3 reads none) would export nothing, silently.
+	warnings = append(warnings, staleTelemetryEnvWarnings(root, writes)...)
 	// And the developer's compose.yaml can keep overriding a service the
 	// topology change renamed (the business companion folded into the
 	// -server), which compose refuses without saying where it went.
@@ -616,7 +784,8 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	}
 
 	// Prune stale w17-generated files orphaned by a shrunk surface. Codegen
-	// emits the COMPLETE generated set every run (no incremental delta), so a
+	// emits the COMPLETE generated set every run (a partial run's kept areas
+	// are in writes, read from the checkout: keptWrites), so a
 	// marker-bearing file under a generated root that THIS run didn't emit is a
 	// leftover from a prior surface (e.g. a removed service's src/rpc handler).
 	// LOCAL: the stateless server can't diff against the client disk.
@@ -765,6 +934,7 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	// Non-fatal advisories last — generation already succeeded.
 	warnings = append(warnings, orphanedDBInitWarnings(root)...)
 	printCodegenWarnings(core.Stdout, warnings)
+	finalWarnings, succeeded = warnings, schemaErr == nil
 	return schemaErr
 }
 
@@ -1447,15 +1617,16 @@ func envKeys(b []byte) map[string]bool {
 // the client only joins root + applies the LOCAL-disk semantics it still owns:
 // generate-if-missing, the non-force collision pre-scan (buffer-then-write,
 // ZERO side effects on conflict), and per-bundle go.mod replace preservation
-// (the .po merge moved server-side). Two-pass (plan then write) so a collision
+// (the .po merge is done before this — mergeAndBakeCatalogs, or an engine
+// older than v0.3). Two-pass (plan then write) so a collision
 // aborts with the full conflict list and never a half-regenerated tree.
 // unchanged names files the project already holds in the exact form this run
 // would write. They stay in `writes` for the orphan prune's sake and are
 // skipped HERE, at the write itself.
 func applyWriteOps(root, languagesDir, servicesDir string, writes []*codegenpb.GeneratedFile, force bool, unchanged map[string]bool) error {
 	type plannedWrite struct {
-		target   string
-		contents []byte
+		target, rel string
+		contents    []byte
 	}
 	var planned []plannedWrite
 	var collisions, foreign, owned []string
@@ -1474,9 +1645,10 @@ func applyWriteOps(root, languagesDir, servicesDir string, writes []*codegenpb.G
 			return fmt.Errorf("refusing write: %w", err)
 		}
 		// .po catalogs carry translator edits — never collide / abort on them.
-		// The server already merged them (scaffold + the existing catalog the
-		// client uploaded), so the op carries the FINAL merged body; the client
-		// just overwrites the on-disk file with it.
+		// They are already merged (scaffold + the existing catalog — here by
+		// mergeAndBakeCatalogs, or by an engine older than v0.3 from the
+		// upload), so the op carries the FINAL merged body; the client just
+		// overwrites the on-disk file with it.
 		isPoCatalog := strings.HasPrefix(rel, langPrefix) && strings.HasSuffix(rel, ".po")
 		// The committed lock.yaml comes back re-signed from the server (the
 		// console is the signer). Like .po, the op
@@ -1582,7 +1754,7 @@ func applyWriteOps(root, languagesDir, servicesDir string, writes []*codegenpb.G
 				continue
 			}
 		}
-		planned = append(planned, plannedWrite{target: target, contents: contents})
+		planned = append(planned, plannedWrite{target: target, rel: rel, contents: contents})
 	}
 	if len(owned) > 0 {
 		sort.Strings(owned)
@@ -1631,10 +1803,7 @@ func applyWriteOps(root, languagesDir, servicesDir string, writes []*codegenpb.G
 		if err := os.MkdirAll(filepath.Dir(p.target), 0o755); err != nil {
 			return fmt.Errorf("mkdir %s: %w", filepath.Dir(p.target), err)
 		}
-		mode := os.FileMode(0o644)
-		if filepath.Ext(p.target) == ".sh" {
-			mode = 0o755
-		}
+		mode := os.FileMode(fileMode(p.rel))
 		// ⚠️ Read the OLD pin fingerprint before overwriting it — afterwards
 		// there is nothing left to compare against.
 		movedFrom := pinFingerprintOf(p.target)
@@ -1912,10 +2081,9 @@ func realReadDepVersions(root, genDir string) (*codegenpb.DepVersions, error) {
 		Pgx:            pick("github.com/jackc/pgx/v5"),
 		GoMysql:        pick("github.com/go-sql-driver/mysql"),
 		ModerncSqlite:  pick("modernc.org/sqlite"),
-		GoRedis:        pick("github.com/redis/go-redis/v9"),
+		Rueidis:        pick("github.com/redis/rueidis"),
 		OtelGrpc:       pick("go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"),
 		CoderWebsocket: pick("github.com/coder/websocket"),
-		GoChi:          pick("github.com/go-chi/chi/v5"),
 		NatsGo:         pick("github.com/nats-io/nats.go"),
 	}, nil
 }

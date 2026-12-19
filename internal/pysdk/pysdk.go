@@ -25,6 +25,10 @@ import (
 // `go/vX`.
 const Repo = "https://github.com/wandering-compiler/sdk"
 
+// Image is the Python every image that runs the Python business SDK starts
+// from: the business tier's, and the one w17ctl extracts its sentences in.
+const Image = "python:3.13-slim"
+
 // Ref is the git ref pip installs the Python business SDK
 // at for an sdk/go version: a release (`v0.1.0-rc.53`) is the tag
 // `py/v0.1.0-rc.53` the sdk release cuts beside `go/v0.1.0-rc.53`; a

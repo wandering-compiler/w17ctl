@@ -29,6 +29,11 @@ import (
 // sdk_version): every sdk release tags `ts/vX` beside `go/vX` and `py/vX`.
 const Repo = "https://github.com/wandering-compiler/sdk"
 
+// NodeImage is the Node every image that builds or runs the TypeScript
+// business SDK starts from: the business tier's, and the one w17ctl extracts
+// its sentences in.
+const NodeImage = "node:24-slim"
+
 // Dir is the SDK's directory inside Repo.
 const Dir = "ts/business"
 

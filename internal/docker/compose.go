@@ -98,12 +98,27 @@ const stubCompose = "compose.yaml"
 //
 // For a greenfield project, where codegen wrote the stub itself, this is the
 // behaviour that was already there.
+//
+// A project that runs frontends locally also gets FrontendComposeFile layered
+// on top, when codegen wrote one: the gateway serving a static frontend from
+// disk, the frontends' own services, their one-shot builds and dev servers
+// on a local stack only. It is a local-only layer — every
+// caller of FileArgs drives this machine's docker; a remote stack runs the
+// project's compose alone.
 func FileArgs(root string) []string {
+	files := []string{"-f", ComposeFile}
 	if includesW17Compose(filepath.Join(root, stubCompose)) {
-		return []string{"-f", stubCompose}
+		files = []string{"-f", stubCompose}
 	}
-	return []string{"-f", ComposeFile}
+	if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(FrontendComposeFile))); err == nil && info.Mode().IsRegular() {
+		files = append(files, "-f", FrontendComposeFile)
+	}
+	return files
 }
+
+// FrontendComposeFile is the generated compose of the project's frontends on
+// the local stack, project-relative (composegen.FrontendComposeFile).
+const FrontendComposeFile = "w17/compose.frontend.yaml"
 
 // includesW17Compose reports whether the compose file at path pulls in
 // ComposeFile. Deliberately a text scan rather than a YAML parse: the

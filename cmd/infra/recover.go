@@ -27,7 +27,7 @@ type RecoverCmd struct {
 	ValuesOnServer bool     `name:"values-on-server" help:"The env files are already in /opt/stack/<env>/env on the new server (you delivered them): fetch none from the console."`
 	Args           []string `arg:"" optional:"" passthrough:"" help:"Passed to setup.sh after --, e.g. -- --backup-device /dev/disk/by-id/<id>."`
 	LockPath       string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console        string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console        string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 // The seams the tests replace: local programs (rsync, git), the values'
@@ -74,7 +74,7 @@ func (c *RecoverCmd) Run() error {
 		return fmt.Errorf("infra recover: the values come from the console — set %s to the token of a machine account given Deploy access to %s, "+
 			"or run it from a terminal (or with W17_SECRETS_CODE) to read them as yourself with a read code", stackship.FetchTokenVar, c.Env)
 	}
-	stack := "/opt/stack/" + c.Env
+	stack := stackship.StackDir(env)
 
 	step("the new server, " + c.To)
 	if err := preflight(target, c.Env); err != nil {

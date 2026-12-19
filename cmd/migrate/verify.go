@@ -24,8 +24,8 @@ import (
 // history that provably reproduces its schema may be re-signed under a
 // new scope, because after the re-signing nobody can tell the difference.
 type VerifyHistoryCmd struct {
-	ProjectID string `name:"project" placeholder:"ID" help:"Project to check. Empty = read project_id from the lock."`
-	Console   string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
+	ProjectID string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project to check. Empty = read project_id from the lock."`
+	Console   string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
 	Strict    bool   `name:"strict" help:"Exit non-zero on UNKNOWN too. Off by default: a project pushed before revisions were recorded reads UNKNOWN through no fault of its own, so failing on it would condemn every legacy project. Turn it on in a pipeline that has decided it only accepts PROVEN histories."`
 }
 
@@ -71,7 +71,7 @@ func (c *VerifyHistoryCmd) Run() error {
 		fmt.Fprintln(core.Stdout, "  planned from here diffs against a state nothing created, and it looks healthy")
 		fmt.Fprintln(core.Stdout, "  because a differ cannot tell a wrong starting point from a right one.")
 		fmt.Fprintln(core.Stdout, "  `w17ctl migrate reset` re-derives a baseline from the proto (DEV-only, drops data).")
-		return fmt.Errorf("project %s has a drifted migration history", projectID)
+		return core.GateFailedf("project %s has a drifted migration history", projectID)
 
 	default:
 		// UNKNOWN: migrations exist, revisions do not. Every project pushed
@@ -83,7 +83,7 @@ func (c *VerifyHistoryCmd) Run() error {
 		fmt.Fprintln(core.Stdout, "  drift; nothing says the history is wrong, only that nothing vouches for it. The")
 		fmt.Fprintln(core.Stdout, "  next ordinary push starts recording, and from then on the answer is real.")
 		if c.Strict {
-			return fmt.Errorf("project %s has no history evidence and --strict was set", projectID)
+			return core.GateFailedf("project %s has no history evidence and --strict was set", projectID)
 		}
 		return nil
 	}

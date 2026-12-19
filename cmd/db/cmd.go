@@ -13,7 +13,7 @@ import (
 
 // Cmd is `w17ctl db` — local dev-DB tooling. Today: manual snapshots.
 type Cmd struct {
-	Snapshot SnapshotCmd `cmd:"" help:"Manual DB savepoints scoped to the current initiative — save the live stores, list, activate (restore), delete."`
+	Snapshot SnapshotCmd `cmd:"" help:"Manual DB savepoints scoped to the current initiative — save the live stores, list, activate (restore), remove."`
 }
 
 // SnapshotCmd is `w17ctl db snapshot` — point-in-time savepoints of
@@ -28,7 +28,7 @@ type SnapshotCmd struct {
 	Save     SnapshotSaveCmd     `cmd:"" help:"Save the live stores to a named savepoint under the current initiative."`
 	List     SnapshotListCmd     `cmd:"" help:"List the current initiative's savepoints."`
 	Activate SnapshotActivateCmd `cmd:"" help:"Restore a named savepoint into the live stores."`
-	Delete   SnapshotDeleteCmd   `cmd:"" help:"Delete a named savepoint."`
+	Remove   SnapshotDeleteCmd   `cmd:"" aliases:"delete" help:"Remove a named savepoint. ('delete' is the deprecated spelling.)"`
 }
 
 // dbSnapshotCommon is the shared flag set + resolution for every
@@ -37,9 +37,9 @@ type SnapshotCmd struct {
 // active initiative or "default"), so a savepoint is always scoped to
 // whatever lineage the dev is currently working on.
 type dbSnapshotCommon struct {
-	Project string   `name:"project" placeholder:"ID" help:"Project id. Empty = read from the lock."`
+	Project string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the lock."`
 	Targets []string `name:"target" short:"t" placeholder:"CONN=DSN" help:"Local store target(s) <connection>=<dsn>. Empty = auto-resolved from the lock + the host ports 'stack up' published."`
-	Console string   `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console storage endpoint (holds the checkpoints, for the activate consistency guard)."`
+	Console string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint (holds the checkpoints, for the activate consistency guard)."`
 }
 
 // resolveDb resolves the project root, the current initiative (via the

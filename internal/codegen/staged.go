@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,9 +37,11 @@ func generatedFileWriter(root string, announce bool) func(*codegenpb.GeneratedFi
 		// compromised/buggy console cannot escape the project root via a `..`
 		// traversal or an absolute path — which, combined with the .sh→0755
 		// bit below, would otherwise let it drop an executable anywhere.
-		dst, err := pathguard.Join(root, f.GetRelativePath())
+		// containedJoin: the shared guard, .git/ and the assistants', editors'
+		// and tools' configuration refused (confinement.go).
+		dst, err := containedJoin(root, f.GetRelativePath())
 		if err != nil {
-			return fmt.Errorf("server file path %q escapes the project root: %w", f.GetRelativePath(), err)
+			return err
 		}
 		// The console stopped formatting, so every path that writes what it
 		// sent has to. This is NOT the codegen op stream — it serves the
@@ -61,10 +64,7 @@ func generatedFileWriter(root string, announce bool) func(*codegenpb.GeneratedFi
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return fmt.Errorf("mkdir %s: %w", filepath.Dir(dst), err)
 		}
-		mode := os.FileMode(0o644)
-		if filepath.Ext(dst) == ".sh" {
-			mode = 0o755
-		}
+		mode := os.FileMode(fileMode(f.GetRelativePath()))
 		if err := os.WriteFile(dst, f.GetContents(), mode); err != nil {
 			return fmt.Errorf("write %s: %w", dst, err)
 		}
@@ -113,9 +113,12 @@ func GenerateClientViaConsole(root, console, protoDir, lockPath string) error {
 	// generator can expand plugin proto placeholders (the server stages
 	// only protos, not the project go.mod).
 	goModule := core.ReadGoModule(root, core.DefaultGenDir)
-	// The on-disk .po catalogs (already merged) ride along so the FE generator
-	// bakes a populated i18n.ts — it stages only protos+lock otherwise.
-	poFiles := readExistingPo(root, view.GetLanguagesDir())
+	// The catalogs stay on this machine from v0.3: the engine is told their
+	// names, leaves a placeholder where each table goes, and the table is
+	// baked here (catalogbake). An older engine is sent the on-disk .po
+	// catalogs (already merged) so it bakes a populated i18n.ts — it stages
+	// only protos+lock otherwise.
+	languagesDir := view.GetLanguagesDir()
 
 	// Record what this run wrote, then prune each client tree of generated
 	// files it did NOT write — the rule codegen applies to every generated
@@ -135,37 +138,73 @@ func GenerateClientViaConsole(root, console, protoDir, lockPath string) error {
 	start := &codegenpb.PlaceGenerateStart{
 		Lock: lockBytes, ProtoLines: ProtoLines(files), Op: codegenpb.PlacementOp_PLACEMENT_OP_GENERATE_CLIENT,
 	}
-	err = RunOnWorker(core.PlacerFn(conn), start, core.Stdout,
-		func(ctx context.Context, worker codegenpb.CodegenServiceClient, signedLock []byte) error {
-			got = nil // a re-run starts afresh
-			stream, err := worker.GenerateClient(ctx)
-			if err != nil {
-				return err
-			}
-			// Header alone, then the tree in chunks: one message cannot hold
-			// it past ~95k lines of proto (see core.SendProtoChunks).
-			if err := stream.Send(&codegenpb.GenerateClientRequest{
-				Lock: signedLock, GoModule: goModule, PoFiles: poFiles,
-			}); err != nil {
-				return core.RecvStatus(stream, err)
-			}
-			if err := core.SendProtoChunks(files,
-				func(b []*codegenpb.ProtoFile) *codegenpb.GenerateClientRequest {
-					return &codegenpb.GenerateClientRequest{Files: b}
-				}, stream.Send); err != nil {
-				return core.RecvStatus(stream, err)
-			}
-			if err := stream.CloseSend(); err != nil {
-				return core.RecvStatus(stream, err)
-			}
-			_, err = core.RecvGeneratedFiles(stream, func(f *codegenpb.GeneratedFile) error {
-				got = append(got, f)
-				return nil
-			})
+	uploadPo := false // set when an engine did not confirm client_bakes_catalogs
+	bakes := false    // the run that produced got baked here
+	run := func(ctx context.Context, worker codegenpb.CodegenServiceClient, signedLock []byte) error {
+		got = nil // a re-run starts afresh
+		bakes = !uploadPo && clientMergesCatalogs(engineOf(ctx))
+		stream, err := worker.GenerateClient(ctx)
+		if err != nil {
 			return err
+		}
+		header := &codegenpb.GenerateClientRequest{Lock: signedLock, GoModule: goModule}
+		if bakes {
+			header.ClientBakesCatalogs = true
+			header.CatalogPaths = listCatalogPaths(root, languagesDir)
+		} else {
+			header.PoFiles = readExistingPo(root, languagesDir)
+		}
+		// Header alone, then the tree in chunks: one message cannot hold
+		// it past ~95k lines of proto (see core.SendProtoChunks).
+		if err := stream.Send(header); err != nil {
+			return core.RecvStatus(stream, err)
+		}
+		if err := core.SendProtoChunks(files,
+			func(b []*codegenpb.ProtoFile) *codegenpb.GenerateClientRequest {
+				return &codegenpb.GenerateClientRequest{Files: b}
+			}, stream.Send); err != nil {
+			return core.RecvStatus(stream, err)
+		}
+		if err := stream.CloseSend(); err != nil {
+			return core.RecvStatus(stream, err)
+		}
+		confirmed, first := false, true
+		_, err = core.RecvGeneratedFiles(stream, func(f *codegenpb.GeneratedFile) error {
+			// The engine confirms client_bakes_catalogs with its first
+			// message, which is not a file. Anything else first: it ignored
+			// the flag and baked empty tables.
+			if f.GetCatalogMode() != nil {
+				confirmed = confirmed || (first && bakes)
+				first = false
+				return nil
+			}
+			if bakes && first {
+				return errCatalogModeUnconfirmed
+			}
+			first = false
+			got = append(got, f)
+			return nil
 		})
+		if err == nil && bakes && !confirmed {
+			return errCatalogModeUnconfirmed
+		}
+		return err
+	}
+	err = RunOnWorker(core.PlacerFn(conn), start, core.Stdout, run)
+	if errors.Is(err, errCatalogModeUnconfirmed) {
+		fmt.Fprintln(core.Stdout, "client generate: the codegen engine bakes the translation catalogs itself — running again with them uploaded")
+		uploadPo = true
+		err = RunOnWorker(core.PlacerFn(conn), start, core.Stdout, run)
+	}
 	if err != nil {
 		return err
+	}
+	// The tables the engine left placeholders for, baked from the catalogs
+	// on disk — the per-domain ones the engine named, never an admin's.
+	if bakes {
+		if err := mergeAndBakeCatalogs(root, got); err != nil {
+			return fmt.Errorf("client generate: %w", err)
+		}
 	}
 	// Every path is checked before the first file is written, so a set the
 	// server got wrong is refused whole rather than half-applied.
@@ -307,9 +346,12 @@ func specsWriter(root string, announce bool) func(*codegenpb.GeneratedFile) erro
 //
 // The second result is the sentences the extraction could not read (not a
 // constant), which only this machine can now see. The generated tree
-// (`<genDir>/gen`, and any file carrying the "Code generated … DO NOT EDIT."
-// header), vendor/, testdata/ and dot directories stay out. Best-effort: a
-// missing tree yields nil. Paths are project-root-relative.
+// (`<genDir>/gen`), vendor/, testdata/ and dot directories stay out. A file
+// carrying the "Code generated … DO NOT EDIT." header elsewhere in the module
+// is the developer's own generator's (sqlc, mockgen) and is projected like
+// any other: its imports and listen variables are facts of the project (its
+// sentences stay out — the projection leaves them to the generator).
+// Best-effort: a missing tree yields nil. Paths are project-root-relative.
 func readGenGoFiles(root, genDir string) ([]*codegenpb.ProtoFile, []string) {
 	base := filepath.Join(root, genDir)
 	var files []goprojection.File
@@ -329,7 +371,7 @@ func readGenGoFiles(root, genDir string) ([]*codegenpb.ProtoFile, []string) {
 			return nil
 		}
 		body, rerr := os.ReadFile(path)
-		if rerr != nil || generatedGo(body) {
+		if rerr != nil {
 			return nil
 		}
 		rel, rerr := filepath.Rel(root, path)
@@ -382,19 +424,4 @@ func readDockerfiles(root, genDir, servicesDir string) []string {
 	})
 	sort.Strings(out)
 	return out
-}
-
-// generatedGo reports a Go file carrying the standard generated-code marker
-// (`// Code generated … DO NOT EDIT.`) on a line before its package clause.
-func generatedGo(body []byte) bool {
-	for _, line := range strings.Split(string(body), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "package ") {
-			return false
-		}
-		if strings.HasPrefix(line, "// Code generated ") && strings.HasSuffix(line, " DO NOT EDIT.") {
-			return true
-		}
-	}
-	return false
 }

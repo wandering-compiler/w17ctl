@@ -8,11 +8,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/remote"
+	"github.com/wandering-compiler/w17ctl/internal/stackship"
 )
 
 // PlanCmd is `w17ctl infra plan` — what a deploy of one environment would
@@ -22,15 +24,16 @@ import (
 //     server — files added, changed (with their diff) and removed, and the
 //     image tag the colours run — plus a fingerprint of the server's state for
 //     `w17ctl deploy --expect`;
-//   - aws-ecs / gcp-cloudrun: `terraform plan` of this commit against the
-//     environment's state, in the pinned Terraform image, with your own cloud
-//     credentials.
+//   - aws-ecs / gcp-cloudrun / azure-containerapps: `terraform plan` of this
+//     commit against the environment's state, in the pinned Terraform image
+//     (azure: the environment's deployer image, Terraform + az), with your own
+//     cloud credentials.
 type PlanCmd struct {
 	Env         string `name:"env" required:"" help:"The environment to plan."`
 	NoCodegen   bool   `name:"no-codegen" help:"Plan what deploy/<env>/ holds now instead of rendering it first."`
-	StateBucket string `name:"state-bucket" env:"TF_STATE_BUCKET" help:"aws-ecs / gcp-cloudrun: the Terraform state bucket (deploy/<env>/terraform/bootstrap created it)."`
+	StateBucket string `name:"state-bucket" env:"TF_STATE_BUCKET" help:"aws-ecs / gcp-cloudrun: the Terraform state bucket; azure-containerapps: <storage account>/<container> (deploy/<env>/terraform/bootstrap created it, its output state)."`
 	LockPath    string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console     string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console     string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 // planRun is the seam the tests replace: every local program (this binary,
@@ -76,20 +79,22 @@ func (c *PlanCmd) Run() error {
 	if env.GetTargetKind() == "swarm" {
 		ssh := env.GetHost().GetSsh()
 		if ssh == "" {
-			return fmt.Errorf("%s: environment %s names no server — `w17ctl infra set targets.%s.ssh=root@<server>`", op, c.Env, env.GetTarget())
+			return fmt.Errorf("%s: environment %s names no server — `w17ctl infra set targets.%s.swarm.ssh=root@<server>`", op, c.Env, env.GetTarget())
 		}
 		t, err := remote.Parse(ssh)
 		if err != nil {
 			return fmt.Errorf("%s: %w", op, err)
 		}
-		return planSwarm(t, c.Env, envDir, root)
+		return planSwarm(t, c.Env, stackship.StackDir(env), envDir, root)
 	}
 	return planCloud(c.Env, env.GetTargetKind(), env.GetCloud().GetRegion(), envDir, root, c.StateBucket)
 }
 
 // planSwarm compares the rendered stack with the server's, file by file.
-func planSwarm(t remote.Target, env, envDir, root string) error {
-	stack := "/opt/stack/" + env
+// env is the environment's name, stack its directory on the server
+// (stackship.StackDir), whose base name prefixes its colour stacks.
+func planSwarm(t remote.Target, env, stack, envDir, root string) error {
+	stackName := path.Base(stack)
 	srcs := append([]string(nil), remote.StackFiles...)
 	if st, err := os.Stat(filepath.Join(envDir, "hooks")); err == nil && st.IsDir() {
 		srcs = append(srcs, "hooks")
@@ -153,7 +158,7 @@ func planSwarm(t remote.Target, env, envDir, root string) error {
 	running := map[string]bool{}
 	for _, l := range strings.Split(images.String(), "\n") {
 		name, image, ok := strings.Cut(strings.TrimSpace(l), " ")
-		if !ok || !(strings.HasPrefix(name, env+"-blue_") || strings.HasPrefix(name, env+"-green_")) {
+		if !ok || !(strings.HasPrefix(name, stackName+"-blue_") || strings.HasPrefix(name, stackName+"-green_")) {
 			continue
 		}
 		image, _, _ = strings.Cut(image, "@") // the digest Swarm pins
@@ -198,20 +203,43 @@ func planCloud(env, kind, region, envDir, root, bucket string) error {
 		return errors.New("infra plan: not a git repository with a commit — the images are tagged by the commit")
 	}
 	tag := "sha-" + strings.TrimSpace(head.String())
-	base, err := terraformDocker(kind, tfDir)
+	var backend []string
+	switch kind {
+	case "aws-ecs":
+		backend = []string{"-backend-config=bucket=" + bucket}
+		if region != "" {
+			// The state bucket lives in the target's region, as deploy.sh says it.
+			backend = append(backend, "-backend-config=region="+region)
+		}
+	case "gcp-cloudrun":
+		backend = []string{"-backend-config=bucket=" + bucket}
+	case "azure-containerapps":
+		account, container, ok := strings.Cut(bucket, "/")
+		if !ok || account == "" || container == "" {
+			return fmt.Errorf("infra plan: the state is <storage account>/<container> on azure-containerapps, not %q (deploy/%s/terraform/bootstrap's output state)", bucket, env)
+		}
+		backend = []string{"-backend-config=storage_account_name=" + account, "-backend-config=container_name=" + container}
+	}
+	base, err := terraformDocker(kind, tfDir, root, env)
 	if err != nil {
 		return err
-	}
-	backend := []string{"-backend-config=bucket=" + bucket}
-	if kind == "aws-ecs" && region != "" {
-		// The state bucket lives in the target's region, as deploy.sh says it.
-		backend = append(backend, "-backend-config=region="+region)
 	}
 	fmt.Fprintf(core.Stdout, "\n── terraform plan of deploy/%s (%s), image %s\n", env, kind, tag)
 	if err := planRun(nil, core.Stdout, root, "docker", append(append(base, "init", "-input=false"), backend...)...); err != nil {
 		return fmt.Errorf("infra plan: terraform init: %w", err)
 	}
-	if err := planRun(nil, core.Stdout, root, "docker", append(base, "plan", "-input=false", "-var", "image_tag="+tag, "-var", "migrate_image_tag="+tag)...); err != nil {
+	vars := []string{"-var", "image_tag=" + tag, "-var", "migrate_image_tag=" + tag}
+	if kind == "azure-containerapps" {
+		// The custom domains stay as the last deploy left them (deploy.sh
+		// keeps domains_ready on once set), so the plan does not show them
+		// going away.
+		var ready bytes.Buffer
+		_ = planRun(nil, &ready, root, "docker", append(base, "output", "-raw", "domains_ready")...)
+		if strings.TrimSpace(ready.String()) == "true" || os.Getenv("DOMAINS_READY") == "true" {
+			vars = append(vars, "-var", "domains_ready=true")
+		}
+	}
+	if err := planRun(nil, core.Stdout, root, "docker", append(append(base, "plan", "-input=false"), vars...)...); err != nil {
 		return fmt.Errorf("infra plan: terraform plan: %w", err)
 	}
 	return nil
@@ -224,13 +252,28 @@ const TerraformImage = "hashicorp/terraform:1.16.5"
 // terraformDocker is the `docker run …` prefix of a Terraform command in
 // tfDir: the invoking user (the .terraform it writes stays theirs), the
 // cloud credentials of the environment passed through (core.CloudCredentialArgs).
-func terraformDocker(kind, tfDir string) ([]string, error) {
-	if kind != "aws-ecs" && kind != "gcp-cloudrun" {
-		return nil, fmt.Errorf("infra plan: no Terraform for target kind %q", kind)
-	}
+//
+// azure-containerapps signs in through the az CLI (`az login`), which the
+// Terraform image lacks: there the command runs in the environment's
+// deployer image (Terraform + az, deploy/<env>/ci/deployer.Dockerfile),
+// with ~/.azure copied in writable — az refreshes its tokens there.
+func terraformDocker(kind, tfDir, root, env string) ([]string, error) {
 	args := []string{"run", "--rm", "-v", tfDir + ":/work", "-w", "/work", "-e", "HOME=/tmp", "-e", "TF_IN_AUTOMATION=1"}
 	if u := os.Getuid(); u >= 0 {
 		args = append(args, "-u", fmt.Sprintf("%d:%d", u, os.Getgid()))
+	}
+	switch kind {
+	case "aws-ecs", "gcp-cloudrun":
+	case "azure-containerapps":
+		ciDir := filepath.Join(filepath.Dir(tfDir), "ci")
+		image := "w17local/deployer:" + env
+		if err := planRun(nil, io.Discard, root, "docker", "build", "-q", "-t", image, "-f", filepath.Join(ciDir, "deployer.Dockerfile"), ciDir); err != nil {
+			return nil, fmt.Errorf("infra plan: building the deployer (Terraform + az): %w", err)
+		}
+		args = append(args, core.CloudCredentialArgs(kind, "/creds")...)
+		return append(args, image, "bash", "-c", `[ ! -d /creds/.azure ] || cp -r /creds/.azure "$HOME/.azure"; exec terraform "$@"`, "terraform"), nil
+	default:
+		return nil, fmt.Errorf("infra plan: no Terraform for target kind %q", kind)
 	}
 	args = append(args, core.CloudCredentialArgs(kind, "/tmp")...)
 	return append(args, TerraformImage), nil

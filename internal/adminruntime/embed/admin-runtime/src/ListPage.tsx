@@ -724,6 +724,8 @@ export { resolveRefCell } from "./listCell";
 //   DATE                  → <TextInput type="date">  (HTML5 calendar)
 //   DATETIME              → <TextInput type="datetime-local">
 //   TIME                  → <TextInput type="time">
+//   PLAIN_DATETIME        → <TextInput type="datetime-local"> (no zone)
+//   YEAR_MONTH            → <TextInput type="month">
 //   EMAIL                 → <TextInput type="email">
 //   URL                   → <TextInput type="url">
 //   IP                    → <TextInput> (plain — no browser input)
@@ -774,6 +776,7 @@ function FilterInput({
         />
       );
     case "DATETIME":
+    case "PLAIN_DATETIME":
       return (
         <TextInput
           type="datetime-local"
@@ -786,6 +789,15 @@ function FilterInput({
       return (
         <TextInput
           type="time"
+          label={humanizeLabel(name)}
+          value={value}
+          onChange={(e) => onChange(e.currentTarget.value)}
+        />
+      );
+    case "YEAR_MONTH":
+      return (
+        <TextInput
+          type="month"
           label={humanizeLabel(name)}
           value={value}
           onChange={(e) => onChange(e.currentTarget.value)}

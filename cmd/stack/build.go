@@ -47,10 +47,10 @@ type BuildCmd struct {
 	Protos          []string `name:"proto" short:"p" placeholder:"PROTO" help:"Model proto file(s) to compile into the current IR for dev diff-apply. Repeatable. Empty = auto-discover the model protos (those declaring (w17.db.table)) under the project's proto dir."`
 	Imports         []string `name:"import" short:"I" placeholder:"DIR" help:"IGNORED — the console compiles the IR and resolves imports from the uploaded proto tree. Kept so existing scripts do not break; it warns."`
 	Targets         []string `name:"target" short:"t" placeholder:"CONN=DSN" help:"Local store target(s) to dev diff-apply to, <connection>=<dsn>. Repeatable. Empty = auto-resolved from the lock's connections + the host ports 'stack up' published."`
-	Project         string   `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project         string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	CompilerVersion string   `name:"compiler-version" placeholder:"VER" default:"dev" help:"Compiler version pinned into the advanced checkpoint."`
 	By              string   `name:"by" placeholder:"ACTOR" help:"Actor stamp (checkpoint user_id). Empty = local OS user."`
-	Console         string   `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console storage endpoint (holds the checkpoints). Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
+	Console         string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint (holds the checkpoints). Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
 	Reconcile       bool     `name:"reconcile" help:"Force the branch-switch reconcile even when the project's autosync mode is off, or with --target. (When on — the default — reconcile already runs on an initiative change with no --target.)"`
 	NoCodegen       bool     `name:"no-codegen" help:"Skip the codegen step (assume the generated code is already current). By default 'stack build' runs codegen first so the images compile against fresh generated code."`
 	Lossy           string   `name:"lossy" default:"refuse" help:"What to do when the sync would DESTROY data (drop a table or column, retype one): refuse | apply | snapshot. snapshot takes one of the affected stores first."`

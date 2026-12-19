@@ -32,11 +32,12 @@ import (
 type Cmd struct {
 	Build   BuildCmd   `cmd:"" help:"SYNC the local dev database to the current proto (diff-apply), and build images on the way. This is how a schema change reaches a local database, empty or not — 'migrate apply' is for deployed environments."`
 	Up      UpCmd      `cmd:"" help:"Bring the local compose stack (or named services) up: docker compose up -d. The stores start first and their schema is synced from the console before the rest starts (--no-sync skips both). Pass --build to rebuild images first; run 'stack build' for dev diff-apply."`
-	Down    DownCmd    `cmd:"" help:"Tear the compose stack down: docker compose down -v. Dropping the volumes deletes the stack's data, so it asks first (type the project name); --keep-volumes keeps them, --yes drops them without asking (scripts)."`
+	Down    DownCmd    `cmd:"" help:"Tear the compose stack down: docker compose down. Keeps the volumes (the data) by default; --volumes drops them, asking first (type the project name) unless --yes (scripts)."`
 	Reset   ResetCmd   `cmd:"" help:"Recover a tangled local dev DB: wipe the stores, re-apply db/init (current schema), and adopt it as the checkpoint baseline so the next 'stack build' is a no-op. The fix for the first-build db/init collision + any wiped-volume/checkpoint drift."`
 	Logs    LogsCmd    `cmd:"" help:"Follow service logs: docker compose logs -f."`
 	Ps      PsCmd      `cmd:"" help:"List the stack's containers: docker compose ps."`
 	Restart RestartCmd `cmd:"" help:"Restart the stack (or named services): docker compose restart."`
+	Watch   WatchCmd   `cmd:"" help:"Rebuild the project's static frontends a moment after their sources change (a one-shot build each time, no resident dev server), against a stack that is already up. Ctrl-C stops watching."`
 
 	// Remote-mode registry + selection:
 	// offload the whole stack to an SSH docker host, apps still on localhost.
@@ -58,17 +59,24 @@ type Cmd struct {
 // just the admin binary on a weak machine.
 type UpCmd struct {
 	NoSync  bool   `name:"no-sync" help:"Start the containers without syncing the stores' schema from the console."`
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console address for the schema sync. Empty = the lock's."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console address for the schema sync. Empty = the lock's."`
 
 	Services  []string `arg:"" optional:"" help:"Services to start; overrides the preset's selection. Empty = the preset's services, or the whole stack."`
-	Preset    string   `name:"preset" short:"p" help:"Run preset to apply (services + extra env). Empty = the project's active preset, if any."`
+	Preset    string   `name:"preset" short:"p" help:"Run preset to apply (services + extra env). Empty = the project's active preset, if any. (-p is deprecated here: it becomes --proto in 0.4.)"`
 	Build     bool     `name:"build" help:"Rebuild images before starting (docker compose up -d --build). For dev diff-apply of the proto to local stores, run 'stack build' (with --proto/--target) first."`
 	NoReclaim bool     `name:"no-reclaim" help:"With --build: keep the untagged images the rebuild orphans and build on the SHARED builder instead of this project's own. See 'stack build --help'."`
 	CacheCap  string   `name:"cache-cap" placeholder:"SIZE" env:"W17_CACHE_CAP" help:"With --build: ceiling for this project's build cache (default 1GB). W17_CACHE_CAP sets it machine-wide. See 'stack build --help'."`
+
+	// The project's frontends (w17/infra.yaml frontend:): the static ones' one-shot build and watcher, the dev servers.
+	Watch bool     `name:"watch" help:"After the stack is up, stay and rebuild the static frontends a moment after their sources change, until Ctrl-C. Without it 'stack up' builds them once and returns; 'stack watch' watches later."`
+	Dev   []string `name:"dev" sep:"," placeholder:"FRONTEND" help:"Run these frontends' dev servers (hot reload) instead of their build or their prod image. A dev server holds the app in memory for as long as it runs."`
 	modeFlags
 }
 
 func (c *UpCmd) Run() error {
+	if c.Watch && len(c.Services) > 0 {
+		return fmt.Errorf("stack up --watch: it builds and watches the static frontends of the whole stack — name no services, or run `w17ctl stack watch` beside a stack that is up")
+	}
 	root, err := core.FindProjectRoot()
 	if err != nil {
 		return err
@@ -138,10 +146,49 @@ func (c *UpCmd) Run() error {
 	if err := preflightPorts(root, p, slots, services); err != nil {
 		return err
 	}
+	files, cleanup, err := upFileArgs(root, slots, p.Ports)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	// The frontends: their directories made, the static ones built once
+	// before the gateway that serves them starts, and the dev servers asked
+	// for switched on.
+	fronts, err := frontendServices(root)
+	if err != nil {
+		return err
+	}
+	profiles, scaleZero, devRuns, err := devSelection(fronts, c.Dev)
+	if err != nil {
+		return err
+	}
+	if err := ensureFrontendDirs(root, fronts); err != nil {
+		return err
+	}
+	// Named services: the developer picked what starts, and no frontend is
+	// built (or watched) behind them.
+	var builds []frontendService
+	var failed []string
+	if len(c.Services) == 0 {
+		for _, b := range servicesWithRole(fronts, frontendRoleBuild) {
+			if !devRuns[b.Name] {
+				builds = append(builds, b)
+			}
+		}
+		failed = buildFrontends(root, env, files, builds)
+	}
+	// A dev server runs under its profile; an explicit list of services
+	// (named, or what is left once missing sandboxes are skipped) must name
+	// it too, or compose starts everything but the dev server asked for.
+	if len(services) > 0 {
+		services = append(services, devServiceNames(fronts, devRuns)...)
+	}
+	files = append(files, profiles...)
 	upArgs := []string{"up", "-d"}
 	if c.Build {
 		upArgs = append(upArgs, "--build")
 	}
+	upArgs = append(upArgs, scaleZero...)
 	args := append(append([]string{}, upArgs...), services...)
 	// With --build this lands on the project's own builder, the same one
 	// `stack build` uses, so a developer who only ever runs `up --build` gets the
@@ -158,7 +205,7 @@ func (c *UpCmd) Run() error {
 	// no tables, because the sync below ran only after the whole `up`.
 	stores := c.storesFirst(root, services)
 	if len(stores) > 0 {
-		if err := docker.RunComposeEnvFn(root, env, append(docker.FileArgs(root), append(append(append([]string{}, upArgs...), "--wait"), stores...)...)...); err != nil {
+		if err := docker.RunComposeEnvFn(root, env, append(files, append(append(append([]string{}, upArgs...), "--wait"), stores...)...)...); err != nil {
 			return err
 		}
 		if err := c.syncStores(); err != nil {
@@ -166,9 +213,13 @@ func (c *UpCmd) Run() error {
 				strings.Join(stores, ", "), err)
 		}
 	}
-	if err := docker.RunComposeEnvFn(root, env, append(docker.FileArgs(root), args...)...); err != nil {
+	if err := docker.RunComposeEnvFn(root, env, append(files, args...)...); err != nil {
 		return err
 	}
+	// A gateway that renders a frontend's pages for bots reads the server
+	// bundle at its start; `up` leaves one that was already running as it
+	// was, with the bundle of an earlier build.
+	restartBuilt(root, env, files, builds, failed)
 	// `up --build` orphans images exactly as `stack build` does, so it reclaims
 	// them the same way. Both, or the growth simply moves to whichever command
 	// the developer happens to use — and `up --build` is the one an adopter
@@ -193,6 +244,15 @@ func (c *UpCmd) Run() error {
 	// `--no-sync` skips it for someone who only wants the containers up —
 	// and then the stale-database hint still has something to say, because
 	// nothing reconciled the stores to the branch they are on.
+	if err := c.syncAfterUp(root, stores); err != nil {
+		return err
+	}
+	return c.watchAfterUp(root, env, files, builds, failed)
+}
+
+// syncAfterUp is the schema sync of a stack whose stores were not started
+// (and synced) first.
+func (c *UpCmd) syncAfterUp(root string, stores []string) error {
 	if c.NoSync {
 		if hint := autosync.StaleDBHint(root); hint != "" {
 			fmt.Fprintln(core.Stdout, hint)
@@ -206,6 +266,55 @@ func (c *UpCmd) Run() error {
 		return fmt.Errorf("stack up: the containers are running, but the schema sync failed: %w", err)
 	}
 	return nil
+}
+
+// watchAfterUp stays to rebuild the static frontends when asked to
+// (--watch), and otherwise says how to: a `stack up` from a script or a
+// Makefile returns, at a terminal too. Returning, a frontend whose build
+// failed fails the command — the stack stays up, but a caller that reads
+// only the exit code must not take a missing bundle for a built one.
+func (c *UpCmd) watchAfterUp(root string, env, files []string, builds []frontendService, failed []string) error {
+	if len(builds) == 0 {
+		return nil
+	}
+	if c.Watch {
+		if len(failed) > 0 {
+			fmt.Fprintf(core.Stdout, "the build of %s failed — watching: the next save rebuilds it\n", strings.Join(failed, ", "))
+		}
+		return watchUntilInterrupted(root, env, files, builds)
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("stack up: the stack is up, but the build of the static frontend(s) %s failed (above) — the gateway serves what their last good build left; fix it and run `w17ctl stack up --watch` (or `w17ctl stack watch`)", strings.Join(failed, ", "))
+	}
+	fmt.Fprintln(core.Stdout, "the static frontends are built — `w17ctl stack up --watch` (or `w17ctl stack watch`) rebuilds them when their sources change")
+	return nil
+}
+
+// upFileArgs is docker.FileArgs plus, when `stack up` moved a surface to
+// another host port, an override that moves the surface's address variables
+// with it (devconfig.OriginOverrides). The file lives for this invocation:
+// cleanup removes it.
+func upFileArgs(root string, slots []devconfig.Slot, ports map[string]int) ([]string, func(), error) {
+	files := docker.FileArgs(root)
+	body := devconfig.OriginOverrideYAML(devconfig.OriginOverrides(root, slots, ports))
+	if body == "" {
+		return files, func() {}, nil
+	}
+	f, err := os.CreateTemp("", "w17ctl-origins-*.yaml")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.Remove(f.Name()) }
+	if _, err := f.WriteString(body); err != nil {
+		_ = f.Close()
+		cleanup()
+		return nil, nil, err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return append(files, "-f", f.Name()), cleanup, nil
 }
 
 // syncStores brings the running stores' schema to the protos (stack build
@@ -263,9 +372,18 @@ func (c *UpCmd) storesFirst(root string, services []string) []string {
 // Port preflight is skipped — the ports publish on the REMOTE host, and
 // the local tunnel bind is checked when the forwards open.
 func (c *UpCmd) runRemote(cfg *devconfig.Config, root, name string, p *devconfig.Project, env, services []string) error {
+	if len(c.Dev) > 0 {
+		return fmt.Errorf("stack up --dev: a frontend's dev server runs on a local stack only")
+	}
+	if c.Watch {
+		return fmt.Errorf("stack up --watch: a static frontend is rebuilt on a local stack only")
+	}
 	tgt, err := c.resolveRemote(cfg, root, name)
 	if err != nil {
 		return err
+	}
+	if fronts, _ := frontendServices(root); len(fronts) > 0 {
+		fmt.Fprintf(core.Stdout, "note: the project's frontends (%s) run on a local stack only — a remote stack runs its gateways with the bundle their images embed\n", docker.FrontendComposeFile)
 	}
 	if err := syncTree(root, tgt, name); err != nil {
 		return fmt.Errorf("stack up: rsync: %w", err)
@@ -287,16 +405,19 @@ func (c *UpCmd) runRemote(cfg *devconfig.Config, root, name string, p *devconfig
 	return nil
 }
 
-// DownCmd — tear the stack down. Drops volumes by default (matches the
-// former manage.sh `down -v`); --keep-volumes preserves data.
+// DownCmd — tear the stack down. Keeps the volumes (the data) by default
+// since 0.3; --volumes drops them (the former default, manage.sh's
+// `down -v`). --keep-volumes is the old spelling of the default, accepted
+// until 0.4.
 //
 // Dropping the volumes deletes every database the stack holds, and on a
 // remote target that is a server's data, not a scratch copy. So it is never
 // silent: on a terminal the project's name is typed out first, and without a
 // terminal (a script, an agent) it is refused unless --yes says so.
 type DownCmd struct {
-	KeepVolumes bool `name:"keep-volumes" help:"Keep volume data (omit -v). Default drops volumes — ALL the stack's data is lost."`
-	Yes         bool `name:"yes" help:"Drop the volumes without asking. Without it a terminal asks for the project name, and a run without a terminal is refused."`
+	Volumes     bool `name:"volumes" help:"Drop the volumes too (docker compose down -v) — ALL the stack's data is lost. Asks for the project name first; --yes skips the question (scripts)."`
+	Yes         bool `name:"yes" help:"With --volumes: drop them without asking. Without it a terminal asks for the project name, and a run without a terminal is refused."`
+	KeepVolumes bool `name:"keep-volumes" hidden:"" help:"Deprecated: keeping the volumes is the default since 0.3."`
 	modeFlags
 }
 
@@ -305,10 +426,10 @@ var confirmDrop = confirmDropOnTerminal
 
 func confirmDropOnTerminal(name, where string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("stack down drops every volume of %s (%s) — all its data; nothing was done.\n"+
-			"  pass --keep-volumes to keep the data, or --yes to drop it without asking", name, where)
+		return fmt.Errorf("stack down --volumes drops every volume of %s (%s) — all its data; nothing was done.\n"+
+			"  drop --volumes to keep the data, or add --yes to drop it without asking", name, where)
 	}
-	fmt.Fprintf(core.Stdout, "stack down drops every volume of %s (%s) — all its data.\ntype the project name (%s) to continue: ", name, where, name)
+	fmt.Fprintf(core.Stdout, "stack down --volumes drops every volume of %s (%s) — all its data.\ntype the project name (%s) to continue: ", name, where, name)
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil && line == "" {
 		return fmt.Errorf("stack down: reading the confirmation: %w — nothing was done", err)
@@ -319,13 +440,36 @@ func confirmDropOnTerminal(name, where string) error {
 	return nil
 }
 
+// dropVolumes resolves the flags into "drop the volumes?" and prints the 0.3
+// transition lines: the deprecated --keep-volumes, and — when neither flag
+// says what to do with the data — that it is kept now and how to drop it
+// (the default flipped in 0.3; a script that relied on the old one would
+// otherwise get a stale database without a word).
+func (c *DownCmd) dropVolumes() (bool, error) {
+	if c.KeepVolumes && c.Volumes {
+		return false, fmt.Errorf("stack down: --volumes drops the data and --keep-volumes keeps it — pass one")
+	}
+	if c.KeepVolumes {
+		core.Deprecated("`stack down --keep-volumes`", "`stack down` (keeping the volumes is the default since 0.3)")
+		return false, nil
+	}
+	if !c.Volumes {
+		fmt.Fprintln(core.Stderr, "stack down: volumes kept (the default since 0.3) — `w17ctl stack down --volumes` drops them (all the stack's data)")
+	}
+	return c.Volumes, nil
+}
+
 func (c *DownCmd) Run() error {
 	root, err := core.FindProjectRoot()
 	if err != nil {
 		return err
 	}
+	drop, err := c.dropVolumes()
+	if err != nil {
+		return err
+	}
 	args := []string{"down"}
-	if !c.KeepVolumes {
+	if drop {
 		args = append(args, "-v")
 	}
 	mode, cfg, err := c.resolveMode(root)
@@ -341,7 +485,7 @@ func (c *DownCmd) Run() error {
 		if err != nil {
 			return err
 		}
-		if !c.KeepVolumes && !c.Yes {
+		if drop && !c.Yes {
 			if err := confirmDrop(name, "the REMOTE stack"); err != nil {
 				return err
 			}
@@ -354,7 +498,7 @@ func (c *DownCmd) Run() error {
 		}
 		return cerr
 	}
-	if !c.KeepVolumes && !c.Yes {
+	if drop && !c.Yes {
 		name, err := projectNameFromLock(root)
 		if err != nil {
 			name = filepath.Base(root)
@@ -441,7 +585,7 @@ func (c *RestartCmd) Run() error {
 // translator's work, not output — codegen merges into them and never needs
 // them gone.
 type CleanCmd struct {
-	Console string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock — read for the codegen-owned paths). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock — read for the codegen-owned paths). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *CleanCmd) Run() error {

@@ -15,7 +15,7 @@ import (
 type Cmd struct {
 	Target      string `arg:"" name:"target" placeholder:"URL" help:"REST base URL of the deployed gateway to load, e.g. http://localhost:8080 (or a staging URL) — required."`
 	RPC         string `name:"rpc" placeholder:"HOST:PORT" help:"The gateway's RPC (gRPC) listener, for presets whose stress.yaml says transport: rpc."`
-	Preset      string `name:"preset" short:"p" help:"Run only this stress preset (empty = every preset). Combine with --domain if the same preset name exists in more than one domain."`
+	Preset      string `name:"preset" short:"p" help:"Run only this stress preset (empty = every preset). Combine with --domain if the same preset name exists in more than one domain. (-p is deprecated here: it becomes --proto in 0.4.)"`
 	Domain      string `name:"domain" help:"Scope --preset to this domain; alone, run every preset in the domain (empty = any/all)."`
 	Concurrency int    `name:"concurrency" short:"c" help:"Override every preset's worker count (0 = use each plan's value)."`
 	Duration    string `name:"duration" short:"d" placeholder:"DUR" help:"Override every preset's run window, e.g. 30s (empty = use each plan's value)."`
@@ -23,7 +23,7 @@ type Cmd struct {
 	Verbose     bool   `name:"verbose" short:"v" help:"Per-preset framework output around the throughput/latency report."`
 	Image       string `name:"image" default:"golang:1.27-alpine" help:"Builder image used to cross-compile the runner."`
 	GomodVolume string `name:"gomod-volume" default:"w17ctl-gomod" help:"Named Docker volume for the Go module cache (shared across runs)."`
-	Console     string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock — read for the services dir). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console     string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock — read for the services dir). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 // runStress is the seam tests stub; production delegates to the real

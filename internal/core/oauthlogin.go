@@ -183,6 +183,12 @@ func SignInWithBrowser(ctx context.Context, l OAuthLogin) (SignedIn, error) {
 	if err != nil {
 		return SignedIn{}, err
 	}
+	// A new key is Ed25519 (EdDSA); one made before is P-256 (ES256) and
+	// stays so, since sessions are bound to it. The server must take its alg.
+	if alg := deviceKeyAlg(key); !slices.Contains(md.DPoPAlgs, alg) {
+		return SignedIn{}, fmt.Errorf("%w: the authorization server takes DPoP proofs signed %s, not %s — the algorithm of this machine's device key for it\n"+
+			"  sign in with a password instead: w17ctl login --no-browser", ErrOAuthUnavailable, strings.Join(md.DPoPAlgs, ", "), alg)
+	}
 
 	var (
 		redirect string
@@ -318,7 +324,7 @@ func fetchOAuthMetadata(ctx context.Context, hc *http.Client, issuer string) (oa
 		return md, fmt.Errorf("%w: %s names no authorization or token endpoint", ErrOAuthUnavailable, where)
 	case !slices.Contains(md.CodeChallengeMethods, "S256"):
 		return md, fmt.Errorf("%w: the authorization server does not support PKCE S256", ErrOAuthUnavailable)
-	case !slices.Contains(md.DPoPAlgs, "ES256"):
+	case !slices.Contains(md.DPoPAlgs, "EdDSA") && !slices.Contains(md.DPoPAlgs, "ES256"):
 		return md, fmt.Errorf("%w: the authorization server takes no DPoP proofs, so it cannot bind a session to this machine's key\n"+
 			"  sign in with a password instead: w17ctl login --no-browser", ErrOAuthUnavailable)
 	}

@@ -5,6 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/mod/semver"
+	"gopkg.in/yaml.v3"
+
+	"github.com/wandering-compiler/w17ctl/internal/lockfile"
 )
 
 // w17IgnoreHeader tops the generated w17/.gitignore. Kept as a marker so a
@@ -22,6 +27,16 @@ const w17IgnoreHeader = "# w17-owned transient + local-secret paths — machine-
 type w17IgnoreEntry struct {
 	comment string
 	pattern string
+}
+
+// w17IgnoreSince names the codegen line (`vMAJOR.MINOR`) from which a pattern
+// is added; a pattern not listed is added on every line. A project on an older
+// line keeps the w17/.gitignore it committed: a newer w17ctl must not change
+// the tree of a project on a released line (scripts/released-path-gate.sh
+// holds it — on the 0.3.0-rc.1 candidate it refused /lock.yaml.lock appended
+// to every v0.1 and v0.2 example).
+var w17IgnoreSince = map[string]string{
+	"/lock.yaml.lock": "v0.3",
 }
 
 // w17IgnoreEntries is the canonical ignore set for the w17/ subtree. Every
@@ -45,6 +60,11 @@ var w17IgnoreEntries = []w17IgnoreEntry{
 	// header-less outputs). Machine-local: it describes this disk, most of
 	// it the ignored compiler output, so a committed copy would churn.
 	{"Codegen's record of the files it wrote — describes this checkout's disk.", "/.codegen-manifest.json"},
+	// The sidecar every lock writer takes an flock on (lockfile.flock_unix.go:
+	// `<lock>.lock`) — an empty file that only exists to be locked. Unlisted,
+	// it was committed beside the lock (contract review C3). From the 0.3
+	// line only (w17IgnoreSince).
+	{"The update lock w17ctl holds while it rewrites lock.yaml — an empty sidecar.", "/lock.yaml.lock"},
 
 	// ---- Compiler output -------------------------------------------------
 	//
@@ -107,11 +127,83 @@ const TrackGeneratedEnv = "W17_TRACK_GENERATED"
 
 // ignoreEntries returns the patterns to enforce: the machine-local + secret
 // set always, plus the compiler-output set unless the project opted out.
-func ignoreEntries() []w17IgnoreEntry {
-	if os.Getenv(TrackGeneratedEnv) == "1" {
-		return w17IgnoreEntries
+func ignoreEntries(projectRoot string) []w17IgnoreEntry {
+	line := projectCodegenLine(projectRoot)
+	var out []w17IgnoreEntry
+	for _, e := range w17IgnoreEntries {
+		if since := w17IgnoreSince[e.pattern]; since == "" || line == "" || semver.Compare(line, since) >= 0 {
+			out = append(out, e)
+		}
 	}
-	return append(append([]w17IgnoreEntry(nil), w17IgnoreEntries...), w17OutputIgnoreEntries...)
+	if os.Getenv(TrackGeneratedEnv) == "1" {
+		return out
+	}
+	out = append(out, w17OutputIgnoreEntries...)
+	return append(out, clientRootEntries(projectRoot)...)
+}
+
+// projectCodegenLine is the codegen line (`vMAJOR.MINOR`) of the project's
+// w17/lock.yaml pin: an empty pin is v0.1, an rc is its minor's. "" when there
+// is no lock yet (a project `init` is creating, which gets every entry) or
+// the pin is not a version. codegen.ProjectCodegenLine reads the same; it is
+// not imported because codegen imports this package.
+func projectCodegenLine(projectRoot string) string {
+	data, err := os.ReadFile(filepath.Join(projectRoot, "w17", "lock.yaml"))
+	if err != nil {
+		return ""
+	}
+	var lk struct {
+		CodegenVersion string `yaml:"codegen_version"`
+	}
+	if yaml.Unmarshal(data, &lk) != nil {
+		return ""
+	}
+	v := lk.CodegenVersion
+	if v == "" {
+		return "v0.1"
+	}
+	if semver.MajorMinor(v) == v || !semver.IsValid(v) {
+		v += ".0"
+	}
+	if !semver.IsValid(v) {
+		return ""
+	}
+	return semver.MajorMinor(v)
+}
+
+// clientRootEntries ignores the generated clients the lock declares under w17/
+// (`clients[].output_root`), beyond the two fixed roots above. A project that
+// chose its own root (`--output-root w17/app-client`, or a second client
+// beside the first) otherwise had hundreds of generated files waiting in
+// `git status`. A root outside w17/ is out of this file's reach; codegen's
+// warning about generated roots names it.
+func clientRootEntries(projectRoot string) []w17IgnoreEntry {
+	lf, err := lockfile.Load(filepath.Join(projectRoot, "w17", "lock.yaml"))
+	if err != nil || lf == nil {
+		return nil
+	}
+	fixed := map[string]bool{}
+	for _, e := range w17OutputIgnoreEntries {
+		fixed[e.pattern] = true
+	}
+	var out []w17IgnoreEntry
+	for _, c := range lf.GeneratedCode.Clients {
+		rel, under := strings.CutPrefix(strings.Trim(strings.TrimSpace(c.OutputRoot), "/"), "w17/")
+		if !under || rel == "" {
+			continue
+		}
+		pattern := "/" + rel + "/"
+		if fixed[pattern] {
+			continue
+		}
+		fixed[pattern] = true
+		comment := ""
+		if len(out) == 0 {
+			comment = "Generated front-end clients the lock declares (clients[].output_root)."
+		}
+		out = append(out, w17IgnoreEntry{comment, pattern})
+	}
+	return out
 }
 
 // RefreshW17Gitignore updates an EXISTING w17/.gitignore and, unlike
@@ -162,7 +254,7 @@ func EnsureW17Gitignore(projectRoot string) (changed bool, err error) {
 	}
 
 	var missing []w17IgnoreEntry
-	for _, e := range ignoreEntries() {
+	for _, e := range ignoreEntries(projectRoot) {
 		if !present[e.pattern] {
 			missing = append(missing, e)
 		}

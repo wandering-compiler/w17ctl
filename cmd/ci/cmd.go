@@ -1,4 +1,4 @@
-// Package ci implements `w17ctl ci` — the automation that builds the images
+// Package ci implements `w17ctl target ci init / update / show / remove --workflows` (the deprecated `w17ctl ci` is its old spelling) — the automation that builds the images
 // and deploys the declared infrastructure. The choice is one SetInfra lock edit (the CI block plus each
 // environment's deploy branch); the workflows themselves are rendered by the
 // console during codegen into .github/workflows/w17-*.yaml.
@@ -29,17 +29,17 @@ type flags struct {
 	Platforms    string            `name:"platforms" help:"Image platforms: linux/amd64 (default), linux/arm64, or both comma-separated."`
 	DeployBranch map[string]string `name:"deploy-branch" help:"Per environment: --deploy-branch prod=production. 'any' = every ref may deploy."`
 	LockPath     string            `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console      string            `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console      string            `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 var newPrompter = prompter.NewStdinPrompter
 
-// InitCmd is `w17ctl ci init`.
+// InitCmd is `w17ctl target ci init` (deprecated alias: `w17ctl ci init`).
 type InitCmd struct{ flags }
 
 func (c *InitCmd) Run() error { return run("ci init", c.flags, false) }
 
-// UpdateCmd is `w17ctl ci update`.
+// UpdateCmd is `w17ctl target ci update`.
 type UpdateCmd struct{ flags }
 
 func (c *UpdateCmd) Run() error { return run("ci update", c.flags, true) }
@@ -48,9 +48,9 @@ func run(op string, f flags, update bool) error {
 	return editInfra(op, f.LockPath, f.Console, func(in *codegenpb.LockInfra) error {
 		switch {
 		case !update && in.GetCi() != nil:
-			return fmt.Errorf("CI is already declared (%s) — change it with `w17ctl ci update`", in.GetCi().GetProvider())
+			return fmt.Errorf("CI is already declared (%s) — change it with `w17ctl target ci update`", in.GetCi().GetProvider())
 		case update && in.GetCi() == nil:
-			return fmt.Errorf("no CI declared yet — start with `w17ctl ci init`")
+			return fmt.Errorf("no CI declared yet — start with `w17ctl target ci init`")
 		}
 		return Wizard(newPrompter(), in, f)
 	}, func(in *codegenpb.LockInfra) { printSetup(in) })
@@ -169,6 +169,10 @@ func printSetup(in *codegenpb.LockInfra) {
 	fmt.Fprintln(w, "                                        is issued for (PKCS #8 PEM). `W17_DPOP_KEY=<file> w17ctl key public`")
 	fmt.Fprintln(w, "                                        makes it and prints the public JWK to issue the token with; the")
 	fmt.Fprintln(w, "                                        file's content goes here. Leave it unset until then.")
+	fmt.Fprintln(w, "  repository secret  W17_E2E_SECRETS_<SERVICE>  optional: a bundle's .secrets for the e2e run (dotenv")
+	fmt.Fprintln(w, "                                        lines, e.g. an egress DSN for a vendor's sandbox); `w17ctl test`")
+	fmt.Fprintln(w, "                                        writes w17/services/<service>/.secrets from it. <SERVICE> is the")
+	fmt.Fprintln(w, "                                        directory upper-cased, `-` as `_` (app-server → APP_SERVER).")
 	for _, env := range in.GetEnvironments() {
 		fmt.Fprintf(w, "  environment %s:\n", env.GetName())
 		if b := env.GetDeployBranch(); b != "" {
@@ -183,7 +187,7 @@ func printSetup(in *codegenpb.LockInfra) {
 			fmt.Fprintln(w, "    variable  STACK_HOST_KEY_<TARGET>  per plugin target (plugins[].target): the line setup.sh printed there —")
 			fmt.Fprintln(w, "                              the same STACK_SSH_KEY logs in to it")
 			if env.GetHost().GetSsh() == "" {
-				fmt.Fprintf(w, "    ⚠ no server declared — `w17ctl infra set targets.%s.ssh=root@<server>`; the deploy workflow targets it\n", firstNonEmpty(env.GetTarget(), env.GetName()))
+				fmt.Fprintf(w, "    ⚠ no server declared — `w17ctl infra set targets.%s.swarm.ssh=root@<server>`; the deploy workflow targets it\n", firstNonEmpty(env.GetTarget(), env.GetName()))
 			}
 			fmt.Fprintln(w, "    variable  STACK_LIMIT_OVERRIDES (optional, an emergency — the limits live in w17/infra.yaml)")
 		case "aws-ecs":
@@ -192,6 +196,12 @@ func printSetup(in *codegenpb.LockInfra) {
 		case "gcp-cloudrun":
 			fmt.Fprintln(w, "    variable  GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_SERVICE_ACCOUNT  deploy/"+env.GetName()+"/terraform/bootstrap's outputs")
 			fmt.Fprintln(w, "    variable  TF_STATE_BUCKET the bootstrap's bucket")
+		case "azure-containerapps":
+			fmt.Fprintln(w, "    variable  AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID  deploy/"+env.GetName()+"/terraform/bootstrap's outputs")
+			fmt.Fprintln(w, "                              client_id, tenant_id, subscription_id (GitHub OIDC, no Azure secret)")
+			fmt.Fprintln(w, "    variable  TF_STATE_BUCKET the bootstrap's output state: <storage account>/<container>")
+			fmt.Fprintln(w, "    variable  AZURE_DOMAINS_READY  true once every public host's DNS records are in place")
+			fmt.Fprintln(w, "                              (terraform output dns_records; deploy/"+env.GetName()+"/README.md)")
 		}
 	}
 	if swarm {
@@ -199,15 +209,15 @@ func printSetup(in *codegenpb.LockInfra) {
 		fmt.Fprintln(w, "write); the server pulls with the deploy run's token — no registry secret to create or rotate.")
 	}
 	if cloud {
-		fmt.Fprintln(w, "Images of a cloud environment go to its own registry (ECR / Artifact Registry), pushed by the")
+		fmt.Fprintln(w, "Images of a cloud environment go to its own registry (ECR / Artifact Registry / Container Registry), pushed by the")
 		fmt.Fprintln(w, "deploy workflow; deploy/<env>/README.md walks the first install. The cloud targets are a RELEASE CANDIDATE.")
 	}
 }
 
-// ShowCmd is `w17ctl ci show`.
+// ShowCmd is `w17ctl target ci show`.
 type ShowCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ShowCmd) Run() error {
@@ -217,7 +227,7 @@ func (c *ShowCmd) Run() error {
 	}
 	ci := view.GetInfra().GetCi()
 	if ci == nil {
-		fmt.Fprintln(core.Stdout, "no CI declared — `w17ctl ci init`")
+		fmt.Fprintln(core.Stdout, "no CI declared — `w17ctl target ci init`")
 		return nil
 	}
 	fmt.Fprintf(core.Stdout, "provider: %s, registry: %s, runner: %s, platforms: %s\n", ci.GetProvider(), ci.GetRegistry(), ci.GetRunner(), ci.GetPlatforms())
@@ -228,10 +238,10 @@ func (c *ShowCmd) Run() error {
 	return nil
 }
 
-// RemoveCmd is `w17ctl ci remove`.
+// RemoveCmd is `w17ctl target ci remove --workflows` (deprecated alias: `w17ctl ci remove`).
 type RemoveCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *RemoveCmd) Run() error {

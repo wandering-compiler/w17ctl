@@ -5,15 +5,24 @@
 // "@w17/dpop/node" so that nothing here imports a Node module.
 
 export { base64urlDecode, base64urlEncode } from "./base64url";
-export { canonicalJwk, jwkThumbprint, publicJwk, type PublicJwk } from "./jwk";
+export {
+  canonicalJwk,
+  jwkThumbprint,
+  publicJwk,
+  type EcPublicJwk,
+  type OkpPublicJwk,
+  type PublicJwk,
+} from "./jwk";
 export {
   defaultKeyStore,
   dpopKey,
   FallbackKeyStore,
   generateKeyPair,
   IndexedDBKeyStore,
+  keyAlg,
   loadOrCreateKey,
   MemoryKeyStore,
+  type DpopAlg,
   type DpopKey,
   type IndexedDBKeyStoreOptions,
   type KeyStore,

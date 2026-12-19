@@ -29,16 +29,19 @@ import (
 	secretspb "github.com/wandering-compiler/sdk/go/pb/consoleapi/secrets"
 )
 
-// PullCmd is `w17ctl secrets pull --env E SERVICE`: one service's values as
-// dotenv, after a read code from the project's page (the password step-up).
+// PullCmd is `w17ctl secrets pull --env E SERVICE [KEY…]`: one service's
+// values as dotenv — or only the named ones — after a read code from the
+// project's page (the password step-up). Naming keys reads, and records,
+// exactly those: handing one value to a tool or an agent exposes no other.
 // This CLI makes a key pair for the one read; the console answers every value
 // sealed to it, so the values exist readable only in this process's memory —
 // and, without --seal-to, in what it writes.
 type PullCmd struct {
 	consoleFlags
-	Service string `arg:"" help:"The stack service whose values to read (its <service>.env on the target)."`
-	Out     string `name:"out" short:"o" placeholder:"FILE" help:"Write to FILE (mode 0600) instead of stdout."`
-	SealTo  string `name:"seal-to" placeholder:"RECIPIENT" help:"Encrypt what is written to this age recipient (age1…, or a file of recipients): the values never touch the disk readable. Read it back with secrets open / secrets exec."`
+	Service string   `arg:"" help:"The stack service whose values to read (its <service>.env on the target)."`
+	Keys    []string `arg:"" optional:"" help:"Only these keys of the service (the console reads and records only these); none = all of its values."`
+	Out     string   `name:"out" short:"o" placeholder:"FILE" help:"Write to FILE (mode 0600) instead of stdout."`
+	SealTo  string   `name:"seal-to" placeholder:"RECIPIENT" help:"Encrypt what is written to this age recipient (age1…, or a file of recipients): the values never touch the disk readable. Read it back with secrets open / secrets exec."`
 }
 
 func (c *PullCmd) Run() error {
@@ -67,7 +70,7 @@ func (c *PullCmd) Run() error {
 	defer sc.Close()
 	ctx, cancel := core.ClientCtx()
 	defer cancel()
-	body, n, err := readAndOpen(ctx, sc.ES, project, c.Env, c.Service, code)
+	body, n, err := readAndOpen(ctx, sc.ES, project, c.Env, c.Service, code, c.Keys)
 	if err != nil {
 		return fmt.Errorf("secrets pull: %w", err)
 	}
@@ -100,8 +103,8 @@ func (c *PullCmd) Run() error {
 
 // readAndOpen makes the key pair, reads, and opens every value at its own
 // address; the dotenv of the service, keys in order.
-func readAndOpen(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, project, env, service, code string) ([]byte, int, error) {
-	services, err := readAndOpenServices(ctx, es, project, env, service, code)
+func readAndOpen(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, project, env, service, code string, keys []string) ([]byte, int, error) {
+	services, err := readAndOpenServices(ctx, es, project, env, service, code, keys)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -112,22 +115,32 @@ func readAndOpen(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, 
 	return EnvFile(values), len(values), nil
 }
 
-// readAndOpenServices reads one service's values ("" = every service's) under
-// a read code and opens them, grouped by service, each service's keys in order.
-func readAndOpenServices(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, project, env, service, code string) ([]*secretspb.ServiceSecrets, error) {
+// readAndOpenServices reads one service's values ("" = every service's; keys,
+// only those of that service) under a read code and opens them, grouped by
+// service, each service's keys in order.
+func readAndOpenServices(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, project, env, service, code string, keys []string) ([]*secretspb.ServiceSecrets, error) {
 	priv, pub, err := secretseal.NewKeyPair()
 	if err != nil {
 		return nil, err
 	}
 	resp, err := es.ReadSealedSecrets(ctx, &secretspb.ReadSealedSecretsReq{ProjectId: project, Environment: env, Code: code,
-		PublicKey: base64.StdEncoding.EncodeToString(pub), Service: service})
+		PublicKey: base64.StdEncoding.EncodeToString(pub), Service: service, Keys: keys})
 	if err != nil {
 		return nil, err
+	}
+	asked := map[string]bool{}
+	for _, k := range keys {
+		asked[k] = true
 	}
 	by := map[string][]*secretspb.SecretValue{}
 	for _, v := range resp.GetValues() {
 		if service != "" && v.GetService() != service {
 			return nil, fmt.Errorf("the console answered %s/%s for service %s", v.GetService(), v.GetKey(), service)
+		}
+		if len(asked) > 0 && !asked[v.GetKey()] {
+			// A console from before named reads answers every value: refuse
+			// rather than hand the caller what it did not ask for.
+			return nil, fmt.Errorf("the console answered %s, which this read did not name — it does not read single values yet (update the console)", v.GetKey())
 		}
 		raw, err := base64.StdEncoding.DecodeString(v.GetSealed())
 		if err != nil {

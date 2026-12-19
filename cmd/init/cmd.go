@@ -49,10 +49,13 @@ const (
 // through.
 type Cmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to write the lock file."`
-	W17URL   string `name:"w17-url" placeholder:"URL" env:"W17_URL" help:"URL of the console hosting this project; the lock pins it. Defaults to the console you are logged into (then the one compiled into w17ctl)."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" help:"Console hosting this project; the lock pins it. Defaults to W17_CONSOLE_ADDR, then the console you are logged into, then the one compiled into w17ctl."`
+	// W17URL is the deprecated spelling of --console (and W17_URL of
+	// W17_CONSOLE_ADDR), accepted until 0.4.
+	W17URL   string `name:"w17-url" hidden:"" placeholder:"URL" help:"Deprecated — use --console."`
 	GoModule string `name:"go-module" placeholder:"PATH" help:"Go module path for the project's hand-written tier (<stubs-root-first-segment>/go.mod). Empty = example.com/<project>. Drives codegen's go_module + every generated bundle's import paths."`
 
-	Name      string `name:"name" placeholder:"NAME" help:"Project name. Empty = ask. For a run with no prompts supply this plus --stubs-root, --language, --proto-dir, --languages-dir, --languages, --e2e, --ci and --skip-connections (--go-module, --w17-url and --org have defaults; --org is asked only when you belong to several organizations and set no default); any flag left empty is still asked for."`
+	Name      string `name:"name" placeholder:"NAME" help:"Project name. Empty = ask. For a run with no prompts supply this plus --stubs-root, --language, --proto-dir, --languages-dir, --languages, --e2e, --ci and --skip-connections (--go-module, --console and --org have defaults; --org is asked only when you belong to several organizations and set no default); any flag left empty is still asked for."`
 	StubsRoot string `name:"stubs-root" placeholder:"DIR" help:"Go stub tree root (pb + grpc clients). Empty = ask (default \"srcgo/gen\")."`
 	Language  string `name:"language" placeholder:"LANG" help:"Pb stubs language. Empty = ask (default \"go\"; only \"go\" supported today)."`
 
@@ -65,6 +68,29 @@ type Cmd struct {
 	Org             string `name:"org" placeholder:"SLUG" help:"Organization that owns this project. Empty = the default set by \"w17ctl org use\", or your only membership; with several and no default, init asks rather than guessing."`
 }
 
+// consoleFlag is --console, or its deprecated spellings: --w17-url and
+// the W17_URL variable (each with a warning). The old precedence holds — the
+// flags, then W17_URL, then (in Run) W17_CONSOLE_ADDR.
+func (c *Cmd) consoleFlag() (string, error) {
+	if c.Console != "" && c.W17URL != "" && c.Console != c.W17URL {
+		return "", fmt.Errorf("init: --console %s and the deprecated --w17-url %s disagree — pass --console only", c.Console, c.W17URL)
+	}
+	if c.Console != "" {
+		return c.Console, nil
+	}
+	if c.W17URL != "" {
+		core.Deprecated("`init --w17-url`", "--console")
+		return c.W17URL, nil
+	}
+	if v := os.Getenv("W17_URL"); v != "" {
+		core.WarnDeprecatedEnv("W17_URL")
+		if os.Getenv(core.EnvConsoleAddrVar) == "" {
+			return v, nil
+		}
+	}
+	return "", nil
+}
+
 func (c *Cmd) Run() error {
 	if _, err := os.Stat(c.LockPath); err == nil {
 		return fmt.Errorf("init: %s already exists — refusing to overwrite (each project's lock is unique by design)", c.LockPath)
@@ -74,11 +100,14 @@ func (c *Cmd) Run() error {
 	// wizard, and checking them after a dozen prompts wasted every answer on a
 	// "not logged in" the caller could have heard up front.
 	prompter := prompter.NewStdinPrompter()
-	addr := c.W17URL
+	addr, err := c.consoleFlag()
+	if err != nil {
+		return err
+	}
 	if addr == "" {
 		// The variable that points one command at a console (see
-		// core.ResolveConsoleAddr) — init has its own --w17-url, so it reads
-		// it here, between that flag and the logged-in console.
+		// core.ResolveConsoleAddr), between the flag and the logged-in
+		// console.
 		addr = os.Getenv(core.EnvConsoleAddrVar)
 	}
 	if addr == "" {
@@ -92,10 +121,10 @@ func (c *Cmd) Run() error {
 		addr = core.DefaultConsoleAddr
 	}
 	if addr == "" {
-		return fmt.Errorf("init: no console URL — log in with `w17ctl login <host>`, pass --w17-url, set W17_URL env, or rebuild w17ctl with -ldflags \"-X github.com/wandering-compiler/platform/w17ctl/internal/core.DefaultConsoleAddr=...\"")
+		return fmt.Errorf("init: no console URL — log in with `w17ctl login <host>`, pass --console grpcs://HOST:PORT, set W17_CONSOLE_ADDR, or rebuild w17ctl with -ldflags \"-X github.com/wandering-compiler/platform/w17ctl/internal/core.DefaultConsoleAddr=...\"")
 	}
 	if err := core.CheckConsoleAddr(addr); err != nil {
-		return fmt.Errorf("init: --w17-url: %w", err)
+		return fmt.Errorf("init: --console: %w", err)
 	}
 
 	// Which org owns the project. The console scopes the registration to the
@@ -302,7 +331,7 @@ func orgSlugs(inst *authstore.Instance) []string {
 }
 
 // chooseOrg reads the stored login for the console the project is registered
-// with — not the active one: `init --w17-url` (or W17_URL) names another
+// with — not the active one: `init --console` (or W17_CONSOLE_ADDR) names another
 // console, and its organizations are the ones that can own the project.
 // Checking them against the active console refused every org of the console
 // being initialised against, and offered the active console's instead. The
@@ -434,7 +463,7 @@ func scaffoldGoModule(projectRoot, goModule, stubsRoot string) error {
 		// make published-mode `go build` try to fetch the private
 		// module from the proxy and fail. Do NOT add it back.
 		// ONLY sdk/go. The w17 ECOSYSTEM libraries (grpc / protobuf / pq /
-		// redis / chi / nats) belong to the TOOL, not to the consumer's
+		// redis / nats) belong to the TOOL, not to the consumer's
 		// project — `realReadDepVersions` says so in as many words — so the
 		// scaffold must not pin them here.
 		//

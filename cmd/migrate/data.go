@@ -25,6 +25,7 @@ import (
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/localtarget"
 	"github.com/wandering-compiler/w17ctl/internal/lockfile"
+	"github.com/wandering-compiler/w17ctl/internal/pgtarget"
 	"github.com/wandering-compiler/w17ctl/internal/storageclient"
 	w17registrypb "github.com/wandering-compiler/sdk/go/pb/w17registry"
 )
@@ -76,8 +77,8 @@ func projectOr(flag string) (string, error) {
 // PushDataCmd is `w17ctl migrate push-data <file>`.
 type PushDataCmd struct {
 	File       string `arg:"" placeholder:"FILE" help:"The data migration: connection, description and DQL statements (YAML)."`
-	ProjectID  string `name:"project" placeholder:"ID" help:"Project ID. Default: the lock's."`
-	Console    string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	ProjectID  string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project ID. Default: the lock's."`
+	Console    string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 	Initiative string `name:"initiative" placeholder:"ID" help:"Change-request (initiative) id this migration belongs to. Empty = the initiative of the current git branch."`
 }
 
@@ -115,8 +116,8 @@ func (c *PushDataCmd) Run() error {
 // TryDataCmd is `w17ctl migrate try-data <file>`.
 type TryDataCmd struct {
 	File      string `arg:"" placeholder:"FILE" help:"The data migration (as push-data takes it)."`
-	ProjectID string `name:"project" placeholder:"ID" help:"Project ID. Default: the lock's."`
-	Console   string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console."`
+	ProjectID string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project ID. Default: the lock's."`
+	Console   string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console."`
 	Commit    bool   `name:"commit" help:"Keep the changes. Without it the run is rolled back: you see what the fix would do and the database is as it was."`
 }
 
@@ -158,13 +159,21 @@ func runDataTry(ctx context.Context, compiled *w17registrypb.CompileDataMigratio
 	if driver == "" {
 		return fmt.Errorf("migrate try-data: no driver for dialect %q", compiled.GetDialect())
 	}
-	db, err := sql.Open(driver, dsn)
+	open := dsn
+	if driver == "pgx" {
+		// The same DSN the migrations went to, connected the same way.
+		open = pgtarget.DSN(dsn)
+	}
+	db, err := sql.Open(driver, open)
 	if err != nil {
 		return fmt.Errorf("migrate try-data: %w", err)
 	}
 	defer func() { _ = db.Close() }()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
+		if driver == "pgx" {
+			err = pgtarget.Err(dsn, err)
+		}
 		return fmt.Errorf("migrate try-data: %w", err)
 	}
 	done := false

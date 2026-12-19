@@ -45,11 +45,12 @@ import (
 
 // SquashCmd implements `w17ctl migrate squash`.
 type SquashCmd struct {
-	Force      bool     `name:"force" short:"f" help:"Acknowledge the collapse. Required: without it the command prints what would happen and refuses."`
+	Yes        bool     `name:"yes" help:"Accept the collapse (history is rewritten). Required: without it the command prints what would happen and refuses."`
+	Force      bool     `name:"force" short:"f" hidden:"" help:"Deprecated — use --yes (--force means overwrite)."`
 	Initiative string   `name:"initiative" placeholder:"ID" help:"Change request whose migrations this freezes. Empty = the initiative of the current git branch (what 'w17ctl initiative current' shows). The console refuses unless every live migration belongs to it, and names the ones that do not."`
 	All        bool     `name:"all" help:"Collapse the whole history WITHOUT naming a change request — no assertion about what is in it. The pre-initiative behaviour; use it for a project whose pushes were never stamped."`
-	ProjectID  string   `name:"project" placeholder:"ID" help:"Project whose history is collapsed. Empty = read project_id from the lock."`
-	Console    string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console ProjectRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	ProjectID  string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project whose history is collapsed. Empty = read project_id from the lock."`
+	Console    string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console ProjectRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 	Protos     []string `name:"proto" short:"p" placeholder:"PROTO" help:"Path to a .proto schema. Repeatable. Supplied = the baseline is derived for you; omitted = the command stops after the collapse and the project stays without one until you run 'migrate generate'."`
 	Imports    []string `name:"import" short:"I" placeholder:"DIR" help:"IGNORED — the console compiles the IR and resolves imports from the uploaded proto tree. Kept so existing scripts do not break; it warns."`
 	LockPath   string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file, re-pinned by the baseline push. Only read when --proto is given."`
@@ -79,7 +80,7 @@ func (c *SquashCmd) Run() error {
 		fmt.Fprintf(core.Stdout, "squash: freezing %s\n", found.Describe())
 	}
 
-	// The banner runs before the --force check on purpose: someone who
+	// The banner runs before the --yes check on purpose: someone who
 	// typed the command without the flag should still read what it would
 	// have done.
 	fmt.Fprintln(core.Stdout, "⚠️  w17ctl migrate squash collapses this project's migration history into one baseline.")
@@ -94,8 +95,12 @@ func (c *SquashCmd) Run() error {
 	}
 	fmt.Fprintln(core.Stdout)
 
-	if !c.Force {
-		return fmt.Errorf("refusing: `migrate squash` rewrites the project's migration history — pass --force to confirm")
+	if c.Force {
+		core.Deprecated("`migrate squash --force`", "--yes (--force means overwrite; --yes accepts data loss)")
+		c.Yes = true
+	}
+	if !c.Yes {
+		return fmt.Errorf("refusing: `migrate squash` rewrites the project's migration history — pass --yes to confirm")
 	}
 
 	addr, err := core.ResolveConsoleAddr(c.Console)
@@ -158,7 +163,7 @@ func squashHistory(cl projectRegistryResetter, projectID, initiativeID string) e
 		ProjectId:    projectID,
 		Policy:       w17registrypb.ResetHistoryPolicy_RESET_HISTORY_POLICY_SUPERSEDE,
 		InitiativeId: initiativeID,
-		// The console refuses without this. --force is what the operator
+		// The console refuses without this. --yes is what the operator
 		// acknowledged with; this is that acknowledgement crossing the
 		// wire, and the code path never reaches here without it.
 		AcknowledgeDataLoss: true,

@@ -20,9 +20,9 @@ import (
 // set-deployed`): the console classifies and refuses server-side; these
 // commands report the verdict and stop first.
 type Cmd struct {
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
 
-	Create      CreateCmd      `cmd:"" help:"Create an environment (dev|prod)."`
+	Add         CreateCmd      `cmd:"" aliases:"create" help:"Add an environment (dev|prod). ('create' is the deprecated spelling.)"`
 	List        ListCmd        `cmd:"" help:"List a project's environments."`
 	SetMode     SetModeCmd     `cmd:"" name:"set-mode" help:"Flip an environment between dev and prod."`
 	SetDeployed SetDeployedCmd `cmd:"" name:"set-deployed" help:"Pin what snapshot is live in an environment (the prod-gate baseline)."`
@@ -50,7 +50,7 @@ func modeString(m reviewpb.Environment_Mode) string {
 // --- create -------------------------------------------------------
 
 type CreateCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name    string `name:"name" placeholder:"NAME" required:"" help:"Environment name (dev/staging/prod/…)."`
 	Mode    string `name:"mode" placeholder:"dev|prod" default:"dev" help:"Environment mode."`
 }
@@ -83,7 +83,7 @@ func (c *CreateCmd) Run(parent *Cmd) error {
 // --- list ---------------------------------------------------------
 
 type ListCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 }
 
 func (c *ListCmd) Run(parent *Cmd) error {
@@ -120,7 +120,7 @@ func (c *ListCmd) Run(parent *Cmd) error {
 // --- set-mode -----------------------------------------------------
 
 type SetModeCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name    string `name:"name" placeholder:"NAME" required:"" help:"Environment name."`
 	Mode    string `name:"mode" placeholder:"dev|prod" required:"" help:"New mode."`
 }
@@ -128,7 +128,7 @@ type SetModeCmd struct {
 // --- check-db (dev wipe-DB warning) -------------------------------
 
 type CheckDBCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name    string `name:"name" placeholder:"NAME" required:"" help:"Environment whose DB you are about to migrate."`
 	Target  string `name:"target" placeholder:"INIT" help:"Target initiative whose head you are migrating to. Empty = current git branch (main/master → trunk)."`
 }
@@ -194,14 +194,14 @@ func (c *CheckDBCmd) Run(parent *Cmd) error {
 	for _, f := range breaking {
 		fmt.Fprintf(os.Stderr, "  DB BREAKING %s  %s\n", f.GetChange(), f.GetMessage())
 	}
-	fmt.Fprintf(os.Stderr, "  reset it:  w17ctl migrate reset --force\n")
+	fmt.Fprintf(os.Stderr, "  reset it:  w17ctl migrate reset --yes\n")
 	return fmt.Errorf("dev DB reset required before migrating env %q to %q", c.Name, targetName)
 }
 
 // --- set-deployed -------------------------------------------------
 
 type SetDeployedCmd struct {
-	Project  string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project  string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name     string `name:"name" placeholder:"NAME" required:"" help:"Environment name."`
 	Snapshot string `name:"snapshot" placeholder:"SNAP" required:"" help:"Snapshot id that is now live in this environment."`
 }

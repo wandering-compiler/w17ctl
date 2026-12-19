@@ -73,8 +73,8 @@ type Cmd struct {
 type GenerateCmd struct {
 	Protos     []string `name:"proto" short:"p" placeholder:"PROTO" help:"Path to a .proto schema. Repeatable. Empty = every .proto under the project's proto root, the same tree codegen compiles."`
 	Imports    []string `name:"import" short:"I" placeholder:"DIR" help:"IGNORED — the console compiles the IR and resolves imports from the uploaded proto tree. Kept so existing scripts do not break; it warns."`
-	ProjectID  string   `name:"project" placeholder:"ID" help:"Project identifier. Empty = project_id from w17/lock.yaml, which is where it already is."`
-	Console    string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console MigrationRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	ProjectID  string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project identifier. Empty = project_id from w17/lock.yaml, which is where it already is."`
+	Console    string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console MigrationRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 	LockPath   string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file. Created/updated with target_migration_id pinned to each connection's latest stored migration after a successful push."`
 	NoLock     bool     `name:"no-lock" help:"Skip the lock-file write (advanced/script use; the default writes the lock so the consuming repo commit can pin the deploy target)."`
 	Initial    bool     `name:"initial" help:"Force initial-schema (create) mode; errors if the project already has a schema. Default auto-detects: create when no schema exists yet, else update + diff against the stored revision."`
@@ -192,7 +192,9 @@ func (c *GenerateCmd) Run() error {
 //     console's ProjectRegistry. The registry forgets the project's
 //     migrations AND its stored schema, and reports the raw
 //     (hand-authored) bodies it dropped, because those are the ones no
-//     amount of re-deriving from the schema brings back.
+//     amount of re-deriving from the schema brings back. On a project
+//     locked to CI (ci_only) only a machine account may discard its
+//     history: the console refuses a person.
 //  4. Regenerate a fresh baseline. NOT a second code path: with the
 //     history gone, an ordinary push takes its bootstrap (create)
 //     route, which is exactly what a project's first push does. Pass
@@ -207,15 +209,16 @@ func (c *GenerateCmd) Run() error {
 // there.
 //
 // TODO(stage): add the step-1 gate once the lock carries a project
-// stage. Until then `--force` is the only thing standing between this
+// stage. Until then `--yes` is the only thing standing between this
 // command and a production database.
 
 // ResetCmd implements `w17ctl migrate reset`.
 type ResetCmd struct {
-	Force       bool     `name:"force" short:"f" help:"Acknowledge the destructive action (drops the DB volume + the console's migration history — ALL data lost, hand-authored data migrations included). Required: without it the command refuses."`
+	Yes         bool     `name:"yes" help:"Accept the data loss (drops the DB volume + the console's migration history — ALL data lost, hand-authored data migrations included). Required: without it the command refuses."`
+	Force       bool     `name:"force" short:"f" hidden:"" help:"Deprecated — use --yes (--force means overwrite)."`
 	Up          bool     `name:"up" help:"After tearing down, bring the stack back up (docker compose up -d) so you land on a clean, empty, running slate."`
-	ProjectID   string   `name:"project" placeholder:"ID" help:"Project whose migration history is discarded. Empty = read project_id from the lock."`
-	Console     string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console ProjectRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	ProjectID   string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project whose migration history is discarded. Empty = read project_id from the lock."`
+	Console     string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console ProjectRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 	Protos      []string `name:"proto" short:"p" placeholder:"PROTO" help:"Path to a .proto schema. Repeatable. Supplied = the fresh baseline is pushed for you (step 4); omitted = the command stops after the reset and tells you to run 'migrate generate --initial'."`
 	Imports     []string `name:"import" short:"I" placeholder:"DIR" help:"IGNORED — the console compiles the IR and resolves imports from the uploaded proto tree. Kept so existing scripts do not break; it warns."`
 	LockPath    string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file, re-pinned by the baseline push. Only read when --proto is given."`
@@ -233,7 +236,7 @@ type ResetCmd struct {
 // override it to capture the env + args.
 
 // projectIDForBanner names the target in the banner, or says it is unset. The
-// banner prints BEFORE the --force check on purpose, so it has to survive the
+// banner prints BEFORE the --yes check on purpose, so it has to survive the
 // case where no id was given — which under --history-only is a refusal, not a
 // fallback.
 func projectIDForBanner(c *ResetCmd) string {
@@ -304,17 +307,21 @@ func (c *ResetCmd) Run() error {
 	}
 	if c.HistoryOnly {
 		fmt.Fprintf(core.Stdout, "    There is no project-stage gate yet: NOTHING here checks that %s is not a\n", projectIDForBanner(c))
-		fmt.Fprintln(core.Stdout, "    production project. --force is the only thing between this and one.")
+		fmt.Fprintln(core.Stdout, "    production project. --yes is the only thing between this and one.")
 	} else {
 		fmt.Fprintln(core.Stdout, "    There is no project-stage gate yet: nothing here checks that this is not prod.")
 	}
 	fmt.Fprintln(core.Stdout)
 
-	if !c.Force {
+	if c.Force {
+		core.Deprecated("`migrate reset --force`", "--yes (--force means overwrite; --yes accepts data loss)")
+		c.Yes = true
+	}
+	if !c.Yes {
 		if c.HistoryOnly {
-			return fmt.Errorf("refusing: `migrate reset --history-only` discards the console's migration history, hand-authored bodies included — pass --force to confirm")
+			return fmt.Errorf("refusing: `migrate reset --history-only` discards the console's migration history, hand-authored bodies included — pass --yes to confirm")
 		}
-		return fmt.Errorf("refusing: `migrate reset` drops the DB volume and the console's migration history, and loses ALL data — pass --force to confirm")
+		return fmt.Errorf("refusing: `migrate reset` drops the DB volume and the console's migration history, and loses ALL data — pass --yes to confirm")
 	}
 
 	// The project's primary launcher is the root compose.yaml (the
@@ -344,7 +351,7 @@ func (c *ResetCmd) Run() error {
 		//
 		// The flag is for an operator wiping a history on the console, run from
 		// wherever they happen to be — and "wherever" is often inside SOME w17
-		// project. With the fallback, `reset --history-only --force` with no
+		// project. With the fallback, `reset --history-only --yes` with no
 		// --project silently discarded whatever project that directory's lock
 		// named, exit 0, and the caller had asked about a different one. Proved
 		// with a probe before this line existed: the console was asked to wipe
@@ -467,7 +474,7 @@ func resetHistory(cl projectRegistryResetter, projectID string) error {
 	resp, err := cl.ResetHistory(ctx, &w17registrypb.ResetHistoryRequest{
 		ProjectId: projectID,
 		Policy:    w17registrypb.ResetHistoryPolicy_RESET_HISTORY_POLICY_DISCARD,
-		// The console refuses without this. --force is what the operator
+		// The console refuses without this. --yes is what the operator
 		// acknowledged with; this is that acknowledgement crossing the
 		// wire, and the code path never reaches here without it.
 		AcknowledgeDataLoss: true,

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -156,7 +157,7 @@ func readDeviceKey(path string) (*dpop.Key, error) {
 var errBadDeviceKey = errors.New("unreadable device key")
 
 // EnsureDeviceKey returns the device key for the console at addr, generating
-// and saving a new one (P-256, mode 0600) when the file does not exist. Called
+// and saving a new one (Ed25519, mode 0600) when the file does not exist. Called
 // where a NEW binding is made — sign-in — and by `w17ctl key public`; every
 // other call only loads.
 func EnsureDeviceKey(addr string) (*dpop.Key, error) {
@@ -191,7 +192,11 @@ func createDeviceKeyFile(path string) (*dpop.Key, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("device key: %w", err)
 	}
-	k, err := dpop.GenerateKey(dpop.KeyP256)
+	// Ed25519 (EdDSA): the strength of P-256 at a fraction of the cost to
+	// sign and verify. A key file made before (P-256) is never replaced by
+	// this: it is loaded as it is and signs ES256, as the sessions bound to
+	// it expect.
+	k, err := dpop.GenerateKey(dpop.KeyEd25519)
 	if err != nil {
 		return nil, err
 	}
@@ -341,4 +346,13 @@ func dialOrigin(addr string) string {
 		return "https://" + host
 	}
 	return "https://" + net.JoinHostPort(host, port)
+}
+
+// deviceKeyAlg is the JWS alg a device key signs its proofs with: EdDSA for
+// Ed25519, ES256 for P-256 (the only two a dpop.Key holds).
+func deviceKeyAlg(k *dpop.Key) string {
+	if _, ok := k.Public().(ed25519.PublicKey); ok {
+		return "EdDSA"
+	}
+	return "ES256"
 }

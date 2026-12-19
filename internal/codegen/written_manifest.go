@@ -53,6 +53,10 @@ type writtenManifest struct {
 	// exist and so breaks the bundle's build) without ever deleting an edit
 	// (pruneScaffolds). Absent in a record an older client wrote.
 	Scaffolds map[string]string `json:"scaffolds,omitempty"`
+	// LastRun is the last run that finished: what it was computed from and
+	// what it left, for "nothing changed, no run" (uptodate.go). Any run
+	// rewrites the record without it, so it is never older than the files.
+	LastRun *lastRun `json:"last_run,omitempty"`
 }
 
 // loadWrittenManifest reads the record, or returns nil when there is none.

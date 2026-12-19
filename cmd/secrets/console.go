@@ -23,6 +23,8 @@ import (
 
 	"github.com/wandering-compiler/sdk/go/service/secret/sopsenv"
 	"golang.org/x/term"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wandering-compiler/sdk/go/lib/secretseal"
 	consolerpcpb "github.com/wandering-compiler/sdk/go/pb/consoleapi/rpc"
@@ -34,7 +36,7 @@ import (
 type consoleFlags struct {
 	Env      string `name:"env" required:"" help:"Environment (environments.<env> in w17/infra.yaml)."`
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file (the project the values belong to)."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
 }
 
 // checkEnvironment refuses an environment w17/infra.yaml does not declare: a
@@ -75,6 +77,7 @@ type SetCmd struct {
 	Plain      bool     `name:"plain" help:"Write environment VARIABLES (shown back in the console: a domain, a port), not secrets. Only these may be given as KEY=value."`
 	AllowEmpty bool     `name:"allow-empty" help:"Accept an empty value (refused otherwise: it is how a mistyped pipe blanks a production value)."`
 	Dir        string   `name:"dir" placeholder:"DIR" help:"Write every DIR/<service>.env (dotenv lines) in one write, under one code — what secrets fetch writes, or a whole environment moved from elsewhere. Merges: a key the files leave out keeps its value. Takes no SERVICE or KEY."`
+	Store      string   `name:"store" placeholder:"NAME" help:"Write a store's one value (its W17_STORE_<NAME>_DSN) to every service that opens the store, as the stack's deploy/<env>/services/*/.env.example markers name them — asked for without echo, or one W17_STORE_<NAME>_DSN=… dotenv line on stdin. Every service of a store must carry the identical value; a deploy refuses a split store. Takes no SERVICE or KEY."`
 	Service    string   `arg:"" optional:"" help:"The stack service the values are for (its <service>.env on the target)."`
 	Keys       []string `arg:"" optional:"" help:"The env var names, each asked for without echo (or KEY=value with --plain). None: dotenv lines KEY=value from stdin, which set only those keys (the service's other keys stay)."`
 }
@@ -83,6 +86,18 @@ type SetCmd struct {
 const maxSecretValue = 64 * 1024
 
 func (c *SetCmd) Run() error {
+	if c.Store != "" && (c.Service != "" || len(c.Keys) > 0) {
+		return fmt.Errorf("secrets set: --store writes to every service that opens the store — name no SERVICE or KEY (its key is %s)", storeEnvKey(c.Store))
+	}
+	if c.Store != "" && c.Dir != "" {
+		return fmt.Errorf("secrets set: --store and --dir are two ways to name the services — pass one")
+	}
+	if c.Store != "" && c.Plain {
+		// A store's value carries its credentials in the URL
+		// (s3://key:secret@…, redis://:password@…), and a plain variable is
+		// shown back on the console: a store is always a secret.
+		return fmt.Errorf("secrets set: --store takes no --plain — a store's value carries its credentials in the URL (s3://key:secret@…, redis://:password@…), so it is always set as a secret; a path-only file:// value is set as one too")
+	}
 	project, err := c.project()
 	if err != nil {
 		return fmt.Errorf("secrets set: %w", err)
@@ -96,6 +111,10 @@ func (c *SetCmd) Run() error {
 	switch {
 	case c.Dir != "" && (c.Service != "" || len(c.Keys) > 0):
 		return fmt.Errorf("secrets set: --dir takes the services from its <service>.env files — name no SERVICE or KEY")
+	case c.Store != "":
+		var services []string
+		values, services, err = c.gatherStore(stdinTTY)
+		what = "store " + c.Store + " (" + strings.Join(services, ", ") + ")"
 	case c.Dir != "":
 		var services []string
 		values, services, err = gatherDir(c.Dir, c.Plain, c.AllowEmpty)
@@ -108,7 +127,13 @@ func (c *SetCmd) Run() error {
 	if err != nil {
 		return fmt.Errorf("secrets set: %w", err)
 	}
-	n, err := c.sealedWrite(project, values, stdinTTY)
+	var n int
+	if c.Plain {
+		// Variables need no write code: the project's access is enough.
+		n, err = c.plainWrite(project, values, stdinTTY)
+	} else {
+		n, err = c.sealedWrite(project, values, stdinTTY)
+	}
 	if err != nil {
 		return fmt.Errorf("secrets set: %w", err)
 	}
@@ -117,7 +142,92 @@ func (c *SetCmd) Run() error {
 		kind = "variable"
 	}
 	fmt.Fprintf(core.Stdout, "set %d %s(s) of %s in %s\n", n, kind, what, c.Env)
+	if c.Store == "" {
+		for _, w := range c.storeWarnings(values) {
+			fmt.Fprintf(core.Stderr, "secrets set: warning: %s\n", w)
+		}
+	}
 	return nil
+}
+
+// servicesDir is the stack this commit renders for the environment — the
+// .env.example files secrets list --check and secrets fetch read.
+func (f consoleFlags) servicesDir() (string, error) {
+	abs, err := filepath.Abs(f.LockPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(abs)), "deploy", f.Env, "services"), nil
+}
+
+// gatherStore is --store's value: the one value of the store, read as a
+// single key is (without echo on a terminal, a dotenv line on stdin
+// otherwise), for every service whose .env.example marks the store.
+func (c *SetCmd) gatherStore(stdinTTY bool) ([]envValue, []string, error) {
+	dir, err := c.servicesDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	stores, err := readStores(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Refused before a value is asked for: a typo costs no typing.
+	if _, _, err := storeFanOut(stores, c.Store, "", c.Plain); err != nil {
+		return nil, nil, fmt.Errorf("%w — the stack is %s (`w17ctl codegen` and `w17ctl infra` render it)", err, dir)
+	}
+	v, err := readStoreValue(c.Store, c.Plain, c.AllowEmpty, os.Stdin, stdinTTY, promptHidden(os.Stdin))
+	if err != nil {
+		return nil, nil, err
+	}
+	return storeFanOut(stores, c.Store, v, c.Plain)
+}
+
+// readStoreValue reads a store's one value the way secrets set reads a named
+// key: asked for without echo on a terminal, or a dotenv line on stdin —
+// which must be the store's key alone.
+func readStoreValue(name string, plain, allowEmpty bool, stdin io.Reader, stdinTTY bool, ask func(label string) (string, error)) (string, error) {
+	key := storeEnvKey(name)
+	label := "store " + name
+	var keys []string
+	if stdinTTY {
+		keys = []string{key}
+	}
+	vs, err := gatherValues(label, keys, plain, allowEmpty, stdin, stdinTTY, ask)
+	if err != nil {
+		return "", err
+	}
+	if len(vs) != 1 || vs[0].key != key {
+		var got []string
+		for _, v := range vs {
+			got = append(got, v.key)
+		}
+		return "", fmt.Errorf("--store %s takes one line on stdin, %s=…; stdin holds %s", name, key, strings.Join(got, ", "))
+	}
+	return vs[0].value, nil
+}
+
+// storeWarnings are storeKeyWarnings for this write; with no rendered stack
+// to read the markers from, a store's key is still said to need the same
+// value on every service of the store.
+func (c *SetCmd) storeWarnings(values []envValue) []string {
+	hasStoreKey := false
+	for _, v := range values {
+		if strings.HasPrefix(v.key, "W17_STORE_") {
+			hasStoreKey = true
+		}
+	}
+	if !hasStoreKey {
+		return nil
+	}
+	var stores serviceStores
+	if dir, err := c.servicesDir(); err == nil {
+		stores, _ = readStores(dir)
+	}
+	if len(stores) == 0 {
+		return []string{"a W17_STORE_* key is a store's variable: every service that opens the store must carry the identical value, or the deploy refuses the split store — `w17ctl secrets set --env " + c.Env + " --store <name>` writes it to all of them"}
+	}
+	return storeKeyWarnings(c.Env, stores, values)
 }
 
 // gatherDir reads every <service>.env of dir as dotenv lines, the service
@@ -292,6 +402,38 @@ func (f consoleFlags) sealedWrite(project string, values []envValue, stdinTTY bo
 	return sealAndSend(ctx, sc.ES, project, f.Env, code, values)
 }
 
+// plainWrite sets environment variables under the caller's project access,
+// with no write code (EnvironmentSecrets.SetPlainValues). A console from
+// before that method answers Unimplemented; then the variables go the sealed
+// way, under a write code, as they always did.
+func (f consoleFlags) plainWrite(project string, values []envValue, stdinTTY bool) (int, error) {
+	sc, err := storageclient.DialStorageFn(f.Console)
+	if err != nil {
+		return 0, err
+	}
+	defer sc.Close()
+	ctx, cancel := core.ClientCtx()
+	defer cancel()
+	n, err := sendPlain(ctx, sc.ES, project, f.Env, values)
+	if status.Code(err) == codes.Unimplemented {
+		return f.sealedWrite(project, values, stdinTTY)
+	}
+	return n, err
+}
+
+// sendPlain is plainWrite past the dial: the half a test drives.
+func sendPlain(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, project, env string, values []envValue) (int, error) {
+	req := &secretspb.SetPlainValuesReq{ProjectId: project, Environment: env}
+	for _, v := range values {
+		req.Values = append(req.Values, &secretspb.PlainValue{Service: v.service, Key: v.key, Value: v.value})
+	}
+	resp, err := es.SetPlainValues(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	return int(resp.GetCount()), nil
+}
+
 // sealAndSend is sealedWrite past the dial: the half a test drives.
 func sealAndSend(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, project, env, code string, values []envValue) (int, error) {
 	grant, err := es.OpenSecretWriteGrant(ctx, &secretspb.OpenSecretWriteGrantReq{ProjectId: project, Environment: env, Code: code})
@@ -417,12 +559,56 @@ func (c *ListCmd) check(keys []*secretspb.SecretKey) error {
 	if err != nil {
 		return fmt.Errorf("secrets list: %w", err)
 	}
-	r := checkKeys(c.Env, expected, set, keys)
+	renamed, err := renamedKeys(servicesDir)
+	if err != nil {
+		return fmt.Errorf("secrets list: %w", err)
+	}
+	r := checkKeys(c.Env, expected, set, renamed, keys)
 	for _, n := range r.notes {
 		fmt.Fprintf(core.Stdout, "%s\n", n)
 	}
-	if len(r.missing) > 0 {
-		return fmt.Errorf("secrets list: %d declared key(s) of %s not set:\n  %s", len(r.missing), c.Env, strings.Join(r.missing, "\n  "))
+	caches, err := readPageCaches(servicesDir)
+	if err != nil {
+		return fmt.Errorf("secrets list: %w", err)
+	}
+	held := map[string]bool{}
+	for _, k := range keys {
+		held[k.GetService()+"/"+k.GetKey()] = !k.GetEmpty()
+	}
+	for _, n := range pageCacheNotes(c.Env, caches, func(svc, key string) bool { return held[svc+"/"+key] }) {
+		fmt.Fprintf(core.Stdout, "%s\n", n.Text)
+	}
+	types, err := readTypeMarkers(servicesDir)
+	if err != nil {
+		return fmt.Errorf("secrets list: %w", err)
+	}
+	plain := map[string]string{}
+	for _, k := range keys {
+		if k.GetPlain() && !k.GetEmpty() {
+			plain[k.GetService()+"/"+k.GetKey()] = k.GetValue()
+		}
+	}
+	known := func(svc, key string) (string, bool) {
+		v, ok := plain[svc+"/"+key]
+		return v, ok
+	}
+	wrong := typeProblems(c.Env, types, known)
+	files, err := fileValues(servicesDir)
+	if err != nil {
+		return fmt.Errorf("secrets list: %w", err)
+	}
+	for _, n := range serviceNotes(c.Env, types, files, set, known) {
+		fmt.Fprintf(core.Stdout, "%s\n", n)
+	}
+	if len(r.missing) > 0 || len(wrong) > 0 {
+		var parts []string
+		if len(r.missing) > 0 {
+			parts = append(parts, fmt.Sprintf("%d declared key(s) of %s not set:\n  %s", len(r.missing), c.Env, strings.Join(r.missing, "\n  ")))
+		}
+		if len(wrong) > 0 {
+			parts = append(parts, fmt.Sprintf("%d value(s) of %s the binary would refuse at boot:\n  %s", len(wrong), c.Env, strings.Join(wrong, "\n  ")))
+		}
+		return fmt.Errorf("secrets list: %s", strings.Join(parts, "\n"))
 	}
 	fmt.Fprintf(core.Stdout, "secrets list: every key the stack declares is set in %s (%d empty)\n", c.Env, r.empty)
 	return nil
@@ -438,12 +624,30 @@ type keyCheck struct {
 }
 
 // checkKeys compares the console's keys with the stack's declared ones the
-// way buildDeployEnvWith does, from keys alone.
-func checkKeys(env string, expected map[string][]string, deploySet map[string]map[string]bool, keys []*secretspb.SecretKey) keyCheck {
+// way buildDeployEnvWith does, from keys alone. A key held under an old name
+// of a shared variable (renamed[svc][old] = new, renamedKeys) stands for the
+// new one, as the fetch delivers it.
+func checkKeys(env string, expected map[string][]string, deploySet map[string]map[string]bool, renamed map[string]map[string]string, keys []*secretspb.SecretKey) keyCheck {
 	have := map[string]*secretspb.SecretKey{}
 	for _, k := range keys {
 		have[k.GetService()+"/"+k.GetKey()] = k
 	}
+	oldOf := func(svc, k string) (string, *secretspb.SecretKey) {
+		olds := make([]string, 0, len(renamed[svc]))
+		for old, nk := range renamed[svc] {
+			if nk == k {
+				olds = append(olds, old)
+			}
+		}
+		sort.Strings(olds)
+		for _, old := range olds {
+			if got := have[svc+"/"+old]; got != nil {
+				return old, got
+			}
+		}
+		return "", nil
+	}
+	viaOld := map[string]bool{}
 	var r keyCheck
 	services := make([]string, 0, len(expected))
 	for svc := range expected {
@@ -453,6 +657,13 @@ func checkKeys(env string, expected map[string][]string, deploySet map[string]ma
 	for _, svc := range services {
 		for _, k := range expected[svc] {
 			got := have[svc+"/"+k]
+			if got == nil {
+				if old, held := oldOf(svc, k); held != nil {
+					viaOld[svc+"/"+old] = true
+					r.notes = append(r.notes, fmt.Sprintf("%s/%s is delivered as %s, its new name — set it under that name (`w17ctl secrets set --env %s %s %s`)", svc, old, k, env, svc, k))
+					got = held
+				}
+			}
 			switch {
 			case got == nil:
 				r.missing = append(r.missing, fmt.Sprintf("%s/%s (`w17ctl secrets set --env %s %s %s`)", svc, k, env, svc, k))
@@ -471,6 +682,7 @@ func checkKeys(env string, expected map[string][]string, deploySet map[string]ma
 	for _, k := range keys {
 		addr := k.GetService() + "/" + k.GetKey()
 		switch {
+		case viaOld[addr]:
 		case deploySet[k.GetService()][k.GetKey()]:
 			r.notes = append(r.notes, addr+" is set on the console, and the deploy sets it itself — the console's value is not used")
 		case !declared[addr]:

@@ -25,6 +25,7 @@ REPO="wandering-compiler/w17ctl"
 VERSION="latest"
 PRE=0
 PRINT_VERSION=0
+VERIFY_PROVENANCE=0
 DIR="${W17CTL_INSTALL_DIR:-/usr/local/bin}"
 
 while [ $# -gt 0 ]; do
@@ -41,6 +42,12 @@ while [ $# -gt 0 ]; do
 		# a Go copy of it would be a second place for that to come back,
 		# drifting silently from this one.
 		--print-version) PRINT_VERSION=1; shift ;;
+		# --verify-provenance also checks the archive's build provenance:
+		# that it was built by the w17ctl repository's release workflow from
+		# the tag's commit. SHA256SUMS cannot say that, since it is a file
+		# of the same release. Needs the GitHub CLI (`gh`, signed in), so it
+		# is asked for rather than assumed.
+		--verify-provenance) VERIFY_PROVENANCE=1; shift ;;
 		# Printed from a here-doc, not read back from "$0". The documented
 		# invocation is `curl … | sh`, where "$0" is `sh` and the file is
 		# stdin — so the version that re-read its own source printed either
@@ -60,6 +67,9 @@ Install w17ctl.
                     terminal (a coding agent's)? Use --dir ~/.local/bin.
   --print-version   resolve the release and print its tag on stdout, then
                     exit without installing anything
+  --verify-provenance
+                    also verify the archive's signed build provenance with
+                    `gh attestation verify` (needs the GitHub CLI, signed in)
 
 The download is always verified against the release's SHA256SUMS.
 USAGE
@@ -205,6 +215,17 @@ elif command -v shasum >/dev/null 2>&1; then
 else
 	echo "install.sh: no sha256sum or shasum available — refusing to install unverified" >&2
 	exit 1
+fi
+
+if [ "$VERIFY_PROVENANCE" = 1 ]; then
+	# Refused, not skipped, when it cannot be checked: the caller asked for it.
+	command -v gh >/dev/null 2>&1 || { echo "install.sh: --verify-provenance needs the GitHub CLI (gh)" >&2; exit 1; }
+	echo "install.sh: verifying build provenance" >&2
+	if ! gh attestation verify "$tmp/$asset" --repo "$REPO" >/dev/null; then
+		echo "install.sh: $asset has no valid build provenance from $REPO — refusing to install" >&2
+		echo "  Releases before provenance was added have none; install those without --verify-provenance." >&2
+		exit 1
+	fi
 fi
 
 tar -xzf "$tmp/$asset" -C "$tmp" w17ctl

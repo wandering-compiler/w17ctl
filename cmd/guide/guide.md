@@ -27,11 +27,13 @@ ships inside w17ctl; `head -1 AGENTS.md` shows the version that wrote it).
    `w17ctl stack build`, which mints nothing.
 6. **Call another business method through the registered server**
    (`s.self.Method(ctx, req)`), never as a direct Go call — that skips its events.
-7. **A frontend is a container, like every other part of the project.** A web app on the
-   generated client goes in `web/` with a Dockerfile (build, then serve static files; never
-   a dev server), is registered with `w17ctl infra workload add`, and runs locally as a
-   service in your `compose.yaml` — not as a process on the host. The same holds for any
-   service w17 does not generate. `w17ctl guide topic start-first-deploy.frontend`.
+7. **A frontend is a target of the project.** `w17ctl target frontend add <name>
+   --framework react|vue|vanilla|next` adds its generated client, its `frontend:` block in
+   `w17/infra.yaml` and a minimal app (in an existing app only what it lacks); its API is on
+   the frontend's own origin, under `/api`. `w17ctl stack up` runs it — never a process on the
+   host, and never a resident dev server unless you ask (`stack up --dev <name>`). Codegen
+   v0.3; a v0.2 project ships it as an external workload. `w17ctl guide topic
+   start-first-deploy.frontend`.
 
 ## Step 0 — access and login are the human's job
 
@@ -57,7 +59,7 @@ w17ctl codegen                             # generated code + w17/specs + w17/AG
 # write handler bodies
 w17ctl stack build && w17ctl stack up      # local stores; no migration minted
 w17ctl test                                # generated e2e suite, throwaway stack
-# a frontend: web/ + web/Dockerfile, `w17ctl infra workload add web …`, a service in compose.yaml
+# a frontend: `w17ctl target frontend add web --framework react`, codegen, `stack up`
 # commit → CI mints the migration (push) and deploys
 ```
 

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 
 	codegencmd "github.com/wandering-compiler/w17ctl/cmd/codegen"
@@ -14,6 +15,7 @@ import (
 	initcmd "github.com/wandering-compiler/w17ctl/cmd/init"
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/pluginfetch"
+	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
 )
 
 // DevCmd runs a plugin AS ITSELF: it stands up a throwaway w17 project, turns
@@ -58,7 +60,7 @@ type DevCmd struct {
 
 	Out     string `name:"out" placeholder:"DIR" help:"Where to build the throwaway project. Empty = a temporary directory, removed on exit. A path INSIDE the plugin tree is fine and the conventional name is .w17dev — plugindigest excludes that directory, so a dev project there cannot move the digest of the plugin it is testing."`
 	Keep    bool   `name:"keep" help:"Leave the project on disk and print its path, for looking at what was generated. Implied when --out is given."`
-	Console string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. It does the generating, so this is required in practice — falls back to the binary's compile-time default."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. It does the generating, so this is required in practice — falls back to the binary's compile-time default."`
 	Org     string `name:"org" placeholder:"SLUG" help:"Organization that owns the throwaway project. Empty = your default or your only membership."`
 
 	SignInFrom string `name:"sign-in-from" placeholder:"DIR" help:"A plugin tree that supplies admin sign-in, for a plugin whose admin pages expect another plugin to sign people in. Empty = the sibling auth plugin (../auth) when there is one."`
@@ -114,6 +116,9 @@ func (c *DevCmd) Run() error {
 	if err := devScaffold(abs, name, feats, companions, c.Console, c.Org); err != nil {
 		return err
 	}
+	if err := devPinEngine(abs, companions, c.Console); err != nil {
+		return err
+	}
 
 	fmt.Fprintln(core.Stdout, "plugin dev: installing the tree the way a consumer receives it ...")
 	inst := &InstallCmd{Source: abs, Console: c.Console}
@@ -141,6 +146,70 @@ func (c *DevCmd) Run() error {
 	fmt.Fprintf(core.Stdout, "plugin dev: %s generates with %s\n", name, strings.Join(feats, " "))
 	fmt.Fprintln(core.Stdout, "  ⚠️ that it GENERATES, not that it answers — the live half needs a stack")
 	return nil
+}
+
+// devPinEngine moves the throwaway project to the codegen minor the plugins it
+// activates are written for. A plugin's requires_sdk names the SDK it needs,
+// which only the engine of the same minor generates, and a new project's pin
+// is the console's newest minor — empty on a dev console that does not know
+// its version, which means v0.1. Without this, every plugin past v0.1 failed
+// `plugin dev` on such a console, at codegen's own engine check.
+func devPinEngine(dir string, companions []*signInPlugin, console string) error {
+	dirs := []string{dir}
+	for _, p := range companions {
+		dirs = append(dirs, p.dir)
+	}
+	need := ""
+	for _, d := range dirs {
+		if v := requiresSdkMinor(d); v != "" && (need == "" || semver.Compare(v, need) > 0) {
+			need = v
+		}
+	}
+	lockPath := filepath.Join("w17", "lock.yaml")
+	if need == "" || semver.Compare(need, lockedCodegenMinor(lockPath)) <= 0 {
+		return nil
+	}
+	fmt.Fprintf(core.Stdout, "plugin dev: generating with the %s engine, the minor the plugins' requires_sdk names\n", need)
+	if err := core.EditLockOnDisk("plugin dev", console, lockPath, &codegenpb.LockEditIntent{
+		Intent: &codegenpb.LockEditIntent_SetCodegenVersion{
+			SetCodegenVersion: &codegenpb.SetCodegenVersionIntent{Version: need},
+		},
+	}); err != nil {
+		return fmt.Errorf("plugin dev: codegen-version %s: %w", need, err)
+	}
+	return nil
+}
+
+// requiresSdkMinor is the minor (v0.2) of the requires_sdk in dir/plugin.yaml,
+// or "" when it names none.
+func requiresSdkMinor(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "plugin.yaml"))
+	if err != nil {
+		return ""
+	}
+	var m struct {
+		RequiresSdk string `yaml:"requires_sdk"`
+	}
+	if yaml.Unmarshal(data, &m) != nil || !semver.IsValid(m.RequiresSdk) {
+		return ""
+	}
+	return semver.MajorMinor(m.RequiresSdk)
+}
+
+// lockedCodegenMinor is the codegen minor the lock generates with: its
+// codegen_version's minor, or v0.1 when it pins none.
+func lockedCodegenMinor(lockPath string) string {
+	data, err := os.ReadFile(lockPath)
+	if err != nil {
+		return "v0.1"
+	}
+	var lk struct {
+		CodegenVersion string `yaml:"codegen_version"`
+	}
+	if yaml.Unmarshal(data, &lk) != nil || !semver.IsValid(lk.CodegenVersion) {
+		return "v0.1"
+	}
+	return semver.MajorMinor(lk.CodegenVersion)
 }
 
 // devConnection is the one connection the scaffolded domain stores in — named

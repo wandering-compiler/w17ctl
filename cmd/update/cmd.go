@@ -4,40 +4,39 @@ package update
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 )
 
-// InstallerURL is the canonical installer. It is the ONE place that knows how
-// to resolve "which release is newest", and this command does not learn a
-// second way — see [Cmd]. Declared in core, whose auth diagnostics name it.
+// InstallerURL is the canonical installer of a first install (the auth
+// diagnostics name it). This command does not run it — see [Cmd].
 const InstallerURL = core.InstallerURL
 
 // The auth diagnostics ask the installer which release is newest, on the
 // track this command installs from, when a refusal may be an outdated client.
 func init() { core.ClientLatestFn = clientLatest }
 
-// RunInstallerFn shells out to the installer. Indirected so tests can drive
-// the command without a network or a write to a real bin directory.
+// RunInstallerFn resolves and installs a release (release.go), taking the
+// installer's arguments. Indirected so tests can drive the command without a
+// network or a write to a real bin directory.
 var RunInstallerFn = runInstaller
 
-// Cmd upgrades this binary in place by invoking the canonical installer.
+// Cmd upgrades this binary in place.
 //
-// It does NOT resolve the release itself, and that restraint is the whole
-// design. `install.sh` picks the newest release with an awk key that exists
-// because of a real incident: on 2026-09-08 taking the GitHub API's first row
-// returned `v0.1.0-rc.9` while `rc.10` existed — the list is ordered by
-// creation, not by version — so the older build was installed, and it carried
-// a security defect the newer one fixed. A Go reimplementation would be a
-// second place for that to come back, and the two would drift without ever
-// disagreeing loudly. So: one resolver, invoked.
+// It resolves the release (the newest stable one, the newest of any kind on
+// the prerelease track, or --version), downloads its archive and the
+// release's SHA256SUMS, refuses an archive that does not match — no flag
+// skips the check — and replaces the binary atomically (release.go). It
+// never runs a downloaded script: install.sh is for a first install only.
 //
-// The installer also verifies the download against the release's SHA256SUMS
-// and cannot be told not to. Inheriting that is the other half of the reason
-// this command is a caller rather than a downloader.
+// The newest release is chosen by semver, never by the API's order: on
+// 2026-09-08 the API's first row was v0.1.0-rc.9 while rc.10 existed, and
+// taking it installed the older build, which carried a defect the newer one
+// fixed. install.sh's awk key orders the same way; the update tests hold the
+// two to the same answer. And without --version it never installs an older
+// release than the one running.
 type Cmd struct {
 	Version string `help:"Install this exact release instead of the newest (e.g. v0.1.0-rc.46)." placeholder:"TAG"`
 	Dir     string `help:"Install into this directory instead of the one this binary is running from." placeholder:"PATH"`
@@ -46,7 +45,7 @@ type Cmd struct {
 
 	Check   bool   `name:"check" help:"Report what is behind — this binary, the project's sdk/go, every installed plugin — and change nothing. Run from a project; outside one only the binary is checked."`
 	All     bool   `name:"all" help:"Bring everything up: the project's sdk/go (update + pin), every installed plugin, then this binary. Run from a project."`
-	Console string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (for --check / --all: the SDK floor it generates against, and the lock it re-signs)."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (for --check / --all: the SDK floor it generates against, and the lock it re-signs)."`
 }
 
 func (c *Cmd) Run() error {
@@ -62,7 +61,7 @@ func (c *Cmd) Run() error {
 	return c.runSelf()
 }
 
-// runSelf is the original `w17ctl update`: this binary, through the installer.
+// runSelf is the original `w17ctl update`: this binary.
 func (c *Cmd) runSelf() error {
 	dir := c.Dir
 	if dir == "" {
@@ -151,34 +150,4 @@ func OnPrereleaseTrack() bool {
 // `--stable` is for someone leaving the rc track deliberately.
 func (c *Cmd) allowPrerelease() bool {
 	return !c.Stable && OnPrereleaseTrack()
-}
-
-// runInstaller fetches the installer and runs it, streaming its progress to
-// this process's stderr. Stdout is captured, because --print-version answers
-// there.
-//
-// `curl … | sh -s -- args` is the documented invocation and the one the
-// installer is written for (its own --help says so, and it prints usage from
-// a here-doc rather than re-reading "$0" precisely because "$0" is `sh` under
-// this form).
-func runInstaller(args []string) (string, error) {
-	if _, err := exec.LookPath("curl"); err != nil {
-		return "", fmt.Errorf("needs curl on PATH to fetch %s", InstallerURL)
-	}
-	if _, err := exec.LookPath("sh"); err != nil {
-		return "", fmt.Errorf("needs a POSIX sh on PATH")
-	}
-	script := exec.Command("curl", "-fsSL", "--proto", "=https", "--tlsv1.2", InstallerURL)
-	body, err := script.Output()
-	if err != nil {
-		return "", fmt.Errorf("fetch %s: %w", InstallerURL, err)
-	}
-	sh := exec.Command("sh", append([]string{"-s", "--"}, args...)...)
-	sh.Stdin = strings.NewReader(string(body))
-	sh.Stderr = os.Stderr
-	out, err := sh.Output()
-	if err != nil {
-		return "", fmt.Errorf("installer: %w", err)
-	}
-	return string(out), nil
 }

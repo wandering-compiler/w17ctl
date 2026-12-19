@@ -121,10 +121,19 @@ export function Login({ spec, onLogin, notice }: LoginProps) {
     setError(null);
     setSubmitting(true);
     try {
-      const body: Record<string, unknown> = { username, password };
-      // Only when ticked: a login method without the field refuses an
-      // unknown one, and an unticked box has nothing to say.
-      if (dpop && publicComputer) body.public_computer = true;
+      // The keys the login method's request declares (spec.auth.login_fields):
+      // the gateway refuses a key the request does not have. A spec without
+      // them predates the field: the fixed keys the admin renames itself.
+      const lf = spec.auth.login_fields;
+      const body: Record<string, unknown> = {};
+      const idKey = lf ? lf.identifier : "username";
+      const pwKey = lf ? lf.password : "password";
+      if (idKey) body[idKey] = username;
+      if (pwKey) body[pwKey] = password;
+      // Only when ticked, and only to a login method that takes the field: an
+      // unticked box has nothing to say, and an unknown key is refused.
+      if (dpop && publicComputer && (lf ? lf.public_computer === true : true))
+        body.public_computer = true;
       // With device identity, a mint: an unbound proof and no token, re-sent
       // once on a fresh key when the stored one turns out to be revoked (a
       // password may be). Without it, the request it always was.

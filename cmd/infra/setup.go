@@ -24,7 +24,7 @@ type SetupCmd struct {
 	Env      string   `name:"env" required:"" help:"The environment whose server to prepare."`
 	Args     []string `arg:"" optional:"" passthrough:"" help:"Passed to setup.sh after --, e.g. -- --backup-device /dev/disk/by-id/<id>."`
 	LockPath string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *SetupCmd) Run() error {
@@ -41,7 +41,7 @@ func (c *SetupCmd) Run() error {
 	}
 	target := env.GetHost().GetSsh()
 	if target == "" {
-		return fmt.Errorf("infra setup: environment %q names no server — `w17ctl infra set targets.%s.ssh=root@<server>`", c.Env, env.GetTarget())
+		return fmt.Errorf("infra setup: environment %q names no server — `w17ctl infra set targets.%s.swarm.ssh=root@<server>`", c.Env, env.GetTarget())
 	}
 	lockAbs, err := filepath.Abs(c.LockPath)
 	if err != nil {
@@ -78,6 +78,12 @@ func (c *SetupCmd) Run() error {
 // setup.sh there as root, with the operator's own SSH key; stdin is the
 // terminal's ssh forwards (a sudo password).
 func setupServer(stdin io.Reader, target, dir, label string, setupArgs []string) error {
+	return runInstallScript(stdin, target, dir, label, "setup.sh", setupArgs)
+}
+
+// runInstallScript copies dir's install/ (and hooks/) to target and runs
+// install/<script> there as root, as setupServer does setup.sh.
+func runInstallScript(stdin io.Reader, target, dir, label, script string, setupArgs []string) error {
 	tg, err := remote.Parse(target)
 	if err != nil {
 		return fmt.Errorf("infra setup: %w", err)
@@ -104,7 +110,7 @@ func setupServer(stdin io.Reader, target, dir, label string, setupArgs []string)
 	if !strings.HasPrefix(d, "/tmp/w17-setup.") || strings.ContainsAny(d, " '\"\n;$`\\") {
 		return fmt.Errorf("infra setup: the server answered %q instead of the directory it unpacked into", d)
 	}
-	run := "bash " + d + "/install/setup.sh"
+	run := "bash " + d + "/install/" + script
 	for _, a := range setupArgs {
 		run += " " + remote.ShellQuote(a)
 	}
@@ -113,7 +119,7 @@ func setupServer(stdin io.Reader, target, dir, label string, setupArgs []string)
 	}
 	remoteCmd := run + `; rc=$?; rm -rf ` + d + `; exit $rc`
 	if err := remote.SSH(stdin, core.Stdout, append([]string{"-t", "-p", port, "--", dest}, remoteCmd)...); err != nil {
-		return fmt.Errorf("infra setup: setup.sh on %s failed: %w", target, err)
+		return fmt.Errorf("infra setup: %s on %s failed: %w", script, target, err)
 	}
 	return nil
 }

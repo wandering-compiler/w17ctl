@@ -17,6 +17,7 @@ import (
 	"github.com/wandering-compiler/w17ctl/internal/containerdump"
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/docker"
+	"github.com/wandering-compiler/w17ctl/internal/pgtarget"
 	"github.com/wandering-compiler/w17ctl/internal/remotecompose"
 
 	"github.com/jackc/pgx/v5"
@@ -715,12 +716,17 @@ func collectFixtureSeeds(fixturesDir string) ([]fixtureSeed, error) {
 
 // applySeedStmts runs every rendered SeedStmt in ONE transaction, args bound as
 // PARAMETERS ($1..$N the server already wrote) — never interpolated into SQL.
+// A statement waits for another session's lock at most
+// pgtarget.SeedLockTimeout, then the whole seed rolls back naming the lock.
 func applySeedStmts(ctx context.Context, conn *pgx.Conn, stmts []migrate.SeedStmt) error {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, pgtarget.SeedLockTimeoutSQL()); err != nil {
+		return fmt.Errorf("bound the lock wait: %w", err)
+	}
 	if err := migrate.ExecSeedFiles(ctx, seedTx{tx}, stmts, isForeignKeyViolation); err != nil {
 		return err
 	}
@@ -794,19 +800,8 @@ func seedTargetDSN(target string, dsnByConn map[string]string) (string, error) {
 		target, strings.Join(sortedKeys(dsnByConn), ", "), target)
 }
 
-// connectPrintingWarnings is pgx.Connect with the server's WARNINGs printed to
-// stderr. pgx drops notices unless asked, and a seed says things at apply time
-// that must not vanish — the role seed warns, for one, when it withdraws a
-// preset that accounts still hold (most often a renamed key).
+// connectPrintingWarnings opens the target the way the migration applier
+// does, with the server's WARNINGs printed (internal/pgtarget).
 func connectPrintingWarnings(ctx context.Context, dsn string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	cfg.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
-		if n.Severity == "WARNING" {
-			fmt.Fprintf(os.Stderr, "⚠️  WARNING: %s\n", n.Message)
-		}
-	}
-	return pgx.ConnectConfig(ctx, cfg)
+	return pgtarget.Connect(ctx, dsn)
 }

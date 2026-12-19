@@ -31,11 +31,11 @@ import (
 type ResetCmd struct {
 	Protos          []string `name:"proto" short:"p" placeholder:"PROTO" help:"Model proto(s) whose schema to adopt as the checkpoint baseline. Empty = auto-discover the (w17.db.table) protos under the project's proto dir (same as 'stack build')."`
 	Imports         []string `name:"import" short:"I" placeholder:"DIR" help:"IGNORED — the console compiles the IR and resolves imports from the uploaded proto tree. Kept so existing scripts do not break; it warns."`
-	Project         string   `name:"project" placeholder:"ID" help:"Project id. Empty = read from the lock."`
-	Console         string   `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console storage endpoint (holds the checkpoints). Defaults to the logged-in console, else the compiled-in default."`
+	Project         string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the lock."`
+	Console         string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint (holds the checkpoints). Defaults to the logged-in console, else the compiled-in default."`
 	By              string   `name:"by" placeholder:"ACTOR" help:"Actor stamp (checkpoint user_id). Empty = local OS user."`
 	CompilerVersion string   `name:"compiler-version" placeholder:"VER" default:"dev" help:"Compiler version pinned into the adopted checkpoint."`
-	KeepData        bool     `name:"keep-data" help:"Skip the volume wipe (down --keep-volumes) — only re-adopt the checkpoint against the existing stores. Use when the stores are fine but the checkpoint drifted."`
+	KeepData        bool     `name:"keep-data" help:"Skip the volume wipe (a plain 'stack down', which keeps them) — only re-adopt the checkpoint against the existing stores. Use when the stores are fine but the checkpoint drifted."`
 	Yes             bool     `name:"yes" help:"Wipe the volumes without asking. Without it a terminal asks for the project name, and a run without a terminal is refused."`
 }
 
@@ -51,12 +51,12 @@ func (c *ResetCmd) Run() error {
 	} else {
 		// Wipe the stores (drop volumes) via the mode-aware DownCmd so remote
 		// mode wipes the REMOTE volumes (and tears its tunnels), not local
-		// ones. DownCmd drops volumes by default (-v). UpCmd then re-applies
+		// ones. --volumes: DownCmd keeps them by default since 0.3. UpCmd then re-applies
 		// db/init on a fresh volume — also mode-aware. Adopt (step 3) records
 		// the checkpoint on the CONSOLE (not the project DB), so it is
 		// mode-agnostic.
 		fmt.Fprintln(core.Stdout, "stack reset: wiping stores (compose down -v)…")
-		if err := (&DownCmd{Yes: c.Yes}).Run(); err != nil {
+		if err := (&DownCmd{Volumes: true, Yes: c.Yes}).Run(); err != nil {
 			return fmt.Errorf("stack reset: down -v: %w", err)
 		}
 		// 2. Bring the stack back up — a fresh volume re-applies db/init (the

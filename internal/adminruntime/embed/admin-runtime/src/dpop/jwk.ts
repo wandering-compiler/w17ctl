@@ -2,8 +2,15 @@
 
 import { base64urlEncode, utf8 } from "./base64url";
 
-/** The public half of a P-256 device key, exactly the members a proof carries. */
-export interface PublicJwk {
+/** The public half of an Ed25519 device key (JWS alg EdDSA, RFC 8037). */
+export interface OkpPublicJwk {
+  kty: "OKP";
+  crv: "Ed25519";
+  x: string;
+}
+
+/** The public half of an ECDSA P-256 device key (JWS alg ES256). */
+export interface EcPublicJwk {
   kty: "EC";
   crv: "P-256";
   x: string;
@@ -11,10 +18,16 @@ export interface PublicJwk {
 }
 
 /**
+ * The public half of a device key, exactly the members a proof carries:
+ * Ed25519 (the default for a new key) or ECDSA P-256 (a browser without
+ * Ed25519 in WebCrypto, or a key made before Ed25519 became the default).
+ */
+export type PublicJwk = OkpPublicJwk | EcPublicJwk;
+
+/**
  * The required members of each key type, in the lexicographic order RFC 7638
  * §3.2 serialises them in. RSA is here so the RFC's own example (§3.1) can be
- * checked; a device key is always EC P-256, and OKP keeps the thumbprint
- * computable for an Ed25519 key the Go side may hold.
+ * checked; a device key is always OKP Ed25519 or EC P-256.
  */
 const REQUIRED: Record<string, readonly string[]> = {
   EC: ["crv", "kty", "x", "y"],
@@ -46,17 +59,31 @@ export async function jwkThumbprint(jwk: Record<string, unknown>): Promise<strin
   return base64urlEncode(new Uint8Array(digest));
 }
 
+/** A base64url coordinate of 32 bytes: 43 characters, no padding. */
+const COORD = /^[A-Za-z0-9_-]{43}$/;
+
 /**
- * Exports the public key of a P-256 pair as the JWK a proof carries. Only the
- * four public members are copied: WebCrypto's export adds `ext` and
- * `key_ops`, and nothing private may ever reach a header.
+ * Exports the public key of an Ed25519 or a P-256 pair as the JWK a proof
+ * carries. Only the public members are copied (`kty`, `crv`, `x`, and `y` for
+ * P-256): WebCrypto's export adds `ext` and `key_ops`, and nothing private may
+ * ever reach a header.
  */
 export async function publicJwk(publicKey: CryptoKey): Promise<PublicJwk> {
-  const alg = publicKey.algorithm as EcKeyAlgorithm;
-  if (publicKey.type !== "public" || alg.name !== "ECDSA" || alg.namedCurve !== "P-256") {
-    throw new Error("dpop: device key must be an ECDSA P-256 public key");
+  const alg = publicKey.algorithm as KeyAlgorithm & { namedCurve?: string };
+  const ed = alg.name === "Ed25519";
+  if (
+    publicKey.type !== "public" ||
+    !(ed || (alg.name === "ECDSA" && alg.namedCurve === "P-256"))
+  ) {
+    throw new Error("dpop: device key must be an Ed25519 or ECDSA P-256 public key");
   }
   const raw = await crypto.subtle.exportKey("jwk", publicKey);
+  if (ed) {
+    if (raw.kty !== "OKP" || raw.crv !== "Ed25519" || !raw.x || !COORD.test(raw.x)) {
+      throw new Error("dpop: exported key is not an OKP Ed25519 JWK");
+    }
+    return { kty: "OKP", crv: "Ed25519", x: raw.x };
+  }
   if (raw.kty !== "EC" || raw.crv !== "P-256" || !raw.x || !raw.y) {
     throw new Error("dpop: exported key is not an EC P-256 JWK");
   }

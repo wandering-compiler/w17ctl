@@ -43,7 +43,7 @@ func FetchEnv(root, selfPath, lockPath, console, env, ref, dir string, asJSON bo
 	}
 	args := []string{"secrets", "fetch", "--env", env, "--ref", ref, "--out", dir, "--lock", lockPath, "--console", addr}
 	if asJSON {
-		args = append(args, "--json")
+		args = append(args, "--file-format", "json")
 	}
 	// No deploy bot: the values are read as you, under a read code from the
 	// project's page (secrets fetch --read) — a deploy from your own machine

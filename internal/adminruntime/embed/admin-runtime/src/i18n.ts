@@ -15,11 +15,21 @@
  * the viewer's catalog, else the surface default's entry for that msgid, then
  * the bare msgid — which IS the English source text, so an untranslated admin
  * renders exactly what it rendered before catalogs existed.
+ *
+ * In the MF2 translations mode the spec carries each translation compiled — a
+ * MessageFormat 2 message (the data model) instead of a string — and the ""
+ * key the msgids that format as MF2 sources. The translator formats those
+ * with the MF2 runtime (src/mf2, a copy of @w17/mf2), in the language of the
+ * catalog that answered; a string entry is gettext, as before.
  */
 import { createContext, useContext } from "react";
+import { bidiFor, format as formatMF2, type Arg, type Message } from "./mf2";
 
-/** Per-language msgid → msgstr, as the spec carries it. */
-export type AdminCatalogs = Record<string, Record<string, string>>;
+/** One catalog entry: a gettext msgstr, or a compiled MF2 message. */
+export type AdminCatalogEntry = string | Message;
+
+/** Per-language msgid → entry, as the spec carries it ("" = MF2 sources). */
+export type AdminCatalogs = Record<string, Record<string, AdminCatalogEntry>>;
 
 /** Looks up a msgid and substitutes `{name}` params. */
 export type Translate = (msgid: string, params?: Record<string, unknown>) => string;
@@ -47,6 +57,7 @@ export function adminUiLanguage(
 ): string {
   for (const tag of preferred) {
     for (const candidate of [tag, tag.split("-")[0]]) {
+      // "" holds MF2 source messages, not a language.
       if (candidate && catalogs[candidate]) return candidate;
     }
   }
@@ -75,13 +86,46 @@ export function makeTranslator(
   defaultLanguage?: string,
 ): Translate {
   const own = catalogs?.[lang];
-  const fallback =
-    defaultLanguage && defaultLanguage !== lang ? catalogs?.[defaultLanguage] : undefined;
+  const fallbackLang = defaultLanguage && defaultLanguage !== lang ? defaultLanguage : undefined;
+  const fallback = fallbackLang ? catalogs?.[fallbackLang] : undefined;
+  const sources = catalogs?.[""];
   return (msgid, params) => {
-    const hit = own?.[msgid] || fallback?.[msgid];
-    const text = hit != null && hit !== "" ? hit : msgid;
-    return params ? substitute(text, params) : text;
+    for (const [cat, tag] of [
+      [own, lang],
+      [fallback, fallbackLang],
+    ] as const) {
+      const hit = cat?.[msgid];
+      if (hit == null || hit === "" || tag === undefined) continue;
+      if (typeof hit !== "string")
+        return formatMF2(hit, { locale: tag, args: mf2Args(params), bidi: bidiFor(tag) }).text;
+      return params ? substitute(hit, params) : hit;
+    }
+    const source = sources?.[msgid];
+    if (source !== undefined && typeof source !== "string") {
+      return formatMF2(source, {
+        locale: defaultLanguage || "en",
+        args: mf2Args(params),
+        bidi: bidiFor(defaultLanguage || "en"),
+      }).text;
+    }
+    return params ? substitute(msgid, params) : msgid;
   };
+}
+
+// The admin passes params as unknowns (row values); MF2 reads strings,
+// numbers, bigints, Dates and its own values, and anything else as its
+// string form.
+function mf2Args(params: Record<string, unknown> | undefined): Record<string, Arg> {
+  const out: Record<string, Arg> = {};
+  for (const [k, v] of Object.entries(params ?? {})) {
+    out[k] =
+      typeof v === "string" || typeof v === "number" || typeof v === "bigint" || v instanceof Date
+        ? v
+        : typeof v === "object" && v !== null && "formatString" in v
+          ? (v as Arg)
+          : String(v);
+  }
+  return out;
 }
 
 /**

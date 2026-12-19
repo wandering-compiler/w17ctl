@@ -27,9 +27,9 @@ import (
 
 // ReleaseToOrgCmd backs `w17ctl project release-to-org`.
 type ReleaseToOrgCmd struct {
-	ProjectID string `name:"project" placeholder:"ID" help:"Project to offer. Empty = read project_id from the lock."`
+	ProjectID string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project to offer. Empty = read project_id from the lock."`
 	TargetOrg string `name:"to" placeholder:"ORG_ID" help:"Organization to offer the project to. Empty WITHDRAWS a pending offer."`
-	Console   string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
+	Console   string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
 }
 
 func (c *ReleaseToOrgCmd) Run() error {
@@ -62,7 +62,7 @@ func (c *ReleaseToOrgCmd) Run() error {
 type ClaimCmd struct {
 	ProjectID string `name:"project" required:"" placeholder:"ID" help:"Project to claim. Must have been offered to the organization you are logged in as."`
 	NewName   string `name:"rename" placeholder:"NAME" help:"Name the project takes here. Needed only when this organization already has a project of that name — the refusal says so."`
-	Console   string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
+	Console   string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
 }
 
 func (c *ClaimCmd) Run() error {

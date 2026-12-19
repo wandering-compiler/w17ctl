@@ -2,6 +2,8 @@ package deploy
 
 import (
 	"bytes"
+	"crypto/sha1" // #nosec G505 -- a name suffix, not a security boundary
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -14,7 +16,7 @@ import (
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
 )
 
-// deployCloud deploys an aws-ecs / gcp-cloudrun environment the way its
+// deployCloud deploys an aws-ecs / gcp-cloudrun / azure-containerapps environment the way its
 // deploy workflow does, from this machine: the images built here and pushed
 // to the environment's own registry, then deploy/<env>/ci/deploy.sh — the
 // same script the workflow runs — in the generated deployer image
@@ -45,9 +47,10 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 	}
 
 	step("log in to the environment's registry")
-	var registry, prefix string
+	var registry, prefix, user string
 	var token bytes.Buffer
-	if kind == "aws-ecs" {
+	switch kind {
+	case "aws-ecs":
 		if account == "" {
 			var out bytes.Buffer
 			if err := in(&out, "aws sts get-caller-identity --query Account --output text"); err != nil {
@@ -60,18 +63,30 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 		if err := in(&token, "aws ecr get-login-password --region "+region); err != nil {
 			return fmt.Errorf("deploy: ECR login: %w", err)
 		}
-		if err := run(&token, io.Discard, root, "docker", "login", "--username", "AWS", "--password-stdin", registry); err != nil {
-			return fmt.Errorf("deploy: docker login %s: %w", registry, err)
-		}
-	} else {
+		user = "AWS"
+	case "gcp-cloudrun":
 		registry = region + "-docker.pkg.dev"
 		prefix = registry + "/" + account + "/w17-" + c.Env
 		if err := in(&token, "gcloud auth print-access-token"); err != nil {
 			return fmt.Errorf("deploy: Artifact Registry token: %w", err)
 		}
-		if err := run(&token, io.Discard, root, "docker", "login", "--username", "oauth2accesstoken", "--password-stdin", "https://"+registry); err != nil {
-			return fmt.Errorf("deploy: docker login %s: %w", registry, err)
+		registry, user = "https://"+registry, "oauth2accesstoken"
+	case "azure-containerapps":
+		// The registry's name is derived from the subscription and the
+		// environment at render time (the Terraform names it the same way).
+		acr := azureRegistry(account, view.GetProject(), c.Env)
+		registry = acr + ".azurecr.io"
+		prefix = registry
+		if err := in(&token, "az acr login --name "+acr+" --expose-token --output tsv --query accessToken"); err != nil {
+			return fmt.Errorf("deploy: Container Registry token (`az login` first): %w", err)
 		}
+		// An ACR access token signs in as this fixed user.
+		user = "00000000-0000-0000-0000-000000000000"
+	default:
+		return fmt.Errorf("deploy: no registry for target kind %q", kind)
+	}
+	if err := run(&token, io.Discard, root, "docker", "login", "--username", user, "--password-stdin", registry); err != nil {
+		return fmt.Errorf("deploy: docker login %s: %w", registry, err)
 	}
 
 	images, err := readImages(filepath.Join(ciDir, "images.txt"))
@@ -79,6 +94,11 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 		return fmt.Errorf("deploy: %w", err)
 	}
 	platform := firstPlatform(view.GetInfra().GetCi().GetPlatforms())
+	if kind == "azure-containerapps" {
+		// Container Apps runs linux/amd64 alone (the renderer refuses a
+		// ci.platforms without it).
+		platform = "linux/amd64"
+	}
 	for _, im := range images {
 		ref := prefix + "/" + im.name + ":" + tag
 		step("image " + im.name + " → " + ref)
@@ -116,6 +136,10 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 	step("deploy/" + c.Env + "/ci/deploy.sh — " + kind)
 	args := []string{"run", "--rm", "-v", root + ":/work", "-w", "/work", "-v", valuesDir + ":/values:ro",
 		"-e", "HOME=/tmp", "-e", "VALUES_DIR=/values", "-e", "TAG=" + tag, "-e", "TF_STATE_BUCKET=" + c.StateBucket, "-e", "AWS_REGION=" + region}
+	if os.Getenv("DOMAINS_READY") != "" {
+		// azure-containerapps: the public hosts' DNS records are in place.
+		args = append(args, "-e", "DOMAINS_READY")
+	}
 	if u := os.Getuid(); u >= 0 {
 		// The .terraform deploy.sh writes into deploy/<env>/terraform stays yours.
 		args = append(args, "-u", fmt.Sprintf("%d:%d", u, os.Getgid()))
@@ -132,7 +156,7 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 
 // copyCLIConfig copies the read-only mounted CLI configurations into the
 // container's $HOME: the CLIs write caches and tokens beside them.
-const copyCLIConfig = `for d in .aws .config/gcloud; do [ ! -d "/creds/$d" ] || { mkdir -p "$HOME/$(dirname "$d")" && cp -r "/creds/$d" "$HOME/$d"; }; done; `
+const copyCLIConfig = `for d in .aws .config/gcloud .azure; do [ ! -d "/creds/$d" ] || { mkdir -p "$HOME/$(dirname "$d")" && cp -r "/creds/$d" "$HOME/$d"; }; done; `
 
 // firstPlatform is the platform a local build targets: the CI block's first
 // (the clouds run linux/amd64 unless told otherwise).
@@ -141,4 +165,20 @@ func firstPlatform(platforms string) string {
 		return p
 	}
 	return "linux/amd64"
+}
+
+// azureRegistry is an azure-containerapps environment's Container Registry
+// name, as the console's infra renderer derives it (a test holds the two
+// together): w17<env, letters and digits only><the
+// first 6 hex of sha1("<subscription>/<project>/<env>")>, project being the
+// lock's project.
+func azureRegistry(subscription, project, env string) string {
+	h := sha1.Sum([]byte(subscription + "/" + project + "/" + env)) // #nosec G401 -- a name suffix, not a security boundary
+	var b strings.Builder
+	for _, r := range strings.ToLower(env) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return "w17" + b.String() + hex.EncodeToString(h[:])[:6]
 }

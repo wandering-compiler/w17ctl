@@ -74,8 +74,8 @@ type CheckCmd struct {
 	Rewrite   bool     `name:"rewrite" help:"Start the decision files over: delete everything in w17/migrate-decisions/ and write a fresh file for every change needing a decision. Choices made so far must be made again (git still has them). The way out of any mess."`
 	Generated bool     `name:"generated" help:"Release gate: also fail (exit 4) when the proto has changes no stored migration covers, or the lock does not pin them — i.e. 'migrate generate' has not run, or its lock was not committed."`
 	Protos    []string `name:"proto" short:"p" placeholder:"PROTO" help:"Path to a .proto schema. Repeatable. Empty = every .proto under the project's proto root."`
-	ProjectID string   `name:"project" placeholder:"ID" help:"Project identifier. Empty = project_id from w17/lock.yaml."`
-	Console   string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to W17_CONSOLE_ADDR, then the console you last logged in to (w17ctl console use), then the binary's compile-time default. A decision file records the console it was written on, and only that console judges it."`
+	ProjectID string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project identifier. Empty = project_id from w17/lock.yaml."`
+	Console   string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to W17_CONSOLE_ADDR, then the console you last logged in to (w17ctl console use), then the binary's compile-time default. A decision file records the console it was written on, and only that console judges it."`
 	LockPath  string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Lock file whose pinned targets --generated compares against the console."`
 	// PlannerFloor — the project's own floor. The client compares
 	// the number the console reports; it never learns what it means.

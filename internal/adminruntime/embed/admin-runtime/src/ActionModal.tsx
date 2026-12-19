@@ -102,7 +102,10 @@ export function ActionModal({
       // the exact thing the backend refuses.
       const body: Record<string, unknown> = isPageAction ? {} : { ids: selectedIds };
       for (const f of fields) {
-        if (f in extras) body[f] = extras[f];
+        // A cleared extra is not given. For a string it is the same request
+        // (proto3 has no empty-but-set string); for an enum or a number ""
+        // is a value the gateway refuses.
+        if (f in extras && extras[f] !== "") body[f] = extras[f];
       }
       const resp = await apiPost<Record<string, unknown> | null>(action.endpoint, body);
       if (action.result) {

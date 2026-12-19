@@ -29,12 +29,14 @@ type GenerateCmd struct {
 	Endpoint                []string `name:"endpoint" help:"An operation to include, as its request line: \"GET /users/{id}\" (path as the document writes it; * for any method; a trailing /* for a subtree). Repeatable."`
 	Operation               []string `name:"operation" help:"An operation to include, by its operationId (a WSDL: by its operation name). Repeatable."`
 	Idempotent              []string `name:"idempotent" help:"A SOAP operation that only reads and may be repeated: it is retried on a 429 or 5xx, as a GET is. A SOAP call is a POST, so none is retried unless named. Repeatable."`
-	Console                 string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console                 string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 	PerCallCredential       bool     `name:"per-call-credential" help:"The credential comes with each call, not with the deployment (a customer's own token at the upstream): the project's getter takes it as a parameter, and the DSN writes it per_call (?auth=bearer&token=per_call)."`
 	PerCallCredentialInPath string   `name:"per-call-credential-in-path" placeholder:"PARAM" help:"The per-call credential travels in the URL path, as this path parameter (an upstream that takes a customer's token only there: /rest/last/{token}/…). Implies --per-call-credential; the requests leave the parameter out, the getter takes egress.APIKey(key), and the DSN says ?auth=api_key&key=per_call&in=path&key_name=PARAM."`
 	PerCallDestination      bool     `name:"per-call-destination" help:"The destination comes with each call (a customer's webhook URL): the getter takes it (egress.To(url)), and the DSN is a policy, dynamic?…, that refuses private, loopback and link-local addresses unless allow= names them."`
 	Mail                    bool     `name:"mail" help:"A mail client instead of an API's: no document, one method, Send(w17.MailMessage) — the getter egress.Mail() sends through the SMTP server or the transactional-mail API (Postmark, SendGrid, Mailgun, Resend) its DSN names. --name defaults to mail."`
 	Force                   bool     `name:"force" help:"Replace an existing client of the same name. Without it generate refuses one — 'client update' is how an existing client is regenerated."`
+	Check                   string   `name:"check" placeholder:"OPERATION|connect|config" help:"What the client's check does (w17ctl client check, and a deploy before traffic moves): OPERATION is a method of the client to call with an empty request — a cheap read such as GetMe or GetStatus, a GET with no required parameter; connect resolves, connects and handshakes with the DSN's host without a request; config checks the DSN alone. Default: resolve, connect, handshake, and one HEAD of the base URL with the DSN's credential (401/403 fails). Needs codegen v0.3."`
+	CheckTimeout            string   `name:"check-timeout" placeholder:"DURATION" help:"How long the client's check may take (5s, 1m; at most 30s). Default: 10s."`
 }
 
 func (c *GenerateCmd) Run() error {
@@ -71,6 +73,9 @@ func (c *GenerateCmd) Run() error {
 	if c.PerCallCredentialInPath != "" {
 		c.PerCallCredential = true
 	}
+	if err := requireCheckEngine(c.Console, p, c.Check, c.CheckTimeout); err != nil {
+		return fmt.Errorf("client generate: %w", err)
+	}
 	if c.Mail || c.PerCallCredential || c.PerCallDestination {
 		// The console writes these clients' proto whatever the project's
 		// engine, but only an engine from 0.2 compiles it (w17/mail.proto,
@@ -92,6 +97,7 @@ func (c *GenerateCmd) Run() error {
 		Lock: p.lock, Source: source, Name: c.Name, Endpoints: c.Endpoint, Operations: c.Operation, Idempotent: c.Idempotent,
 		PerCallCredential: c.PerCallCredential, PerCallDestination: c.PerCallDestination, Mail: c.Mail,
 		CredentialPathParam: c.PerCallCredentialInPath,
+		Check:               c.Check, CheckTimeout: c.CheckTimeout,
 	}, doc, c.Force)
 	if err != nil {
 		return fmt.Errorf("client generate: %w", err)
@@ -464,14 +470,56 @@ func diffSnapshots(before, after map[string][]byte) []string {
 // ordinary request field, so the key would ride in the request — written,
 // logged — instead of as a credential. Nothing is written then.
 func checkHonoured(head *codegenpb.GenerateEgressClientRequest, resp *codegenpb.GenerateEgressClientResponse) error {
+	if err := checkCheckHonoured(head, resp); err != nil {
+		return err
+	}
 	param := head.GetCredentialPathParam()
 	if param == "" {
 		return nil
 	}
 	for _, f := range resp.GetFiles() {
-		if strings.HasSuffix(f.GetRelativePath(), ".proto") && bytes.Contains(f.GetContents(), []byte("credential_path_param:")) {
+		// `per_call: { path_param: … }` since 0.3, `credential_path_param:`
+		// from a console before it — either honours the option.
+		if strings.HasSuffix(f.GetRelativePath(), ".proto") && bytes.Contains(f.GetContents(), []byte("path_param:")) {
 			return nil
 		}
 	}
 	return fmt.Errorf("--per-call-credential-in-path %s: the console does not support it yet (it would generate {%s} as a request field); nothing was written", param, param)
+}
+
+// wantsCheck reports a --check other than the default, or a timeout: what
+// the client's proto then carries as `check:`.
+func wantsCheck(check, timeout string) bool {
+	return (check != "" && check != "default") || timeout != ""
+}
+
+// requireCheckEngine refuses --check for a project whose engine predates
+// it: only code generated by codegen v0.3 runs a client's check. The console
+// refuses the same; asked here, nothing is fetched first.
+func requireCheckEngine(console string, p *project, check, timeout string) error {
+	if !wantsCheck(check, timeout) {
+		return nil
+	}
+	view, err := core.DescribeLock(console, p.lock)
+	if err != nil {
+		return err
+	}
+	if core.EngineBefore(view, "v0.3") {
+		return fmt.Errorf("--check and --check-timeout need codegen v0.3 or newer, whose generated code runs the check; this project's engine is %s — `w17ctl codegen-version` moves the project forward", view.GetSdkFloor())
+	}
+	return nil
+}
+
+// checkCheckHonoured refuses the answer of a console older than --check:
+// it would have generated the client without its check.
+func checkCheckHonoured(head *codegenpb.GenerateEgressClientRequest, resp *codegenpb.GenerateEgressClientResponse) error {
+	if !wantsCheck(head.GetCheck(), head.GetCheckTimeout()) {
+		return nil
+	}
+	for _, f := range resp.GetFiles() {
+		if strings.HasSuffix(f.GetRelativePath(), ".proto") && bytes.Contains(f.GetContents(), []byte("check: {")) {
+			return nil
+		}
+	}
+	return fmt.Errorf("--check: the console does not support it yet (it would generate the client without its check); nothing was written")
 }

@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	placeholders = []string{"CHANGE_ME", "REPLACE_ME", "s3://BUCKET/"}
+	placeholders = []string{"CHANGE_ME", "REPLACE_ME", "s3://BUCKET/", "azure://CONTAINER/"}
 	pgDSN        = regexp.MustCompile(`postgres(?:ql)?://([^:/@"\s]+):([^@"\s]*)@([^:/"\s]+)`)
 	// The user part may hold a `user:password` pair, which the token check
 	// names rather than reading `user` as the host.
@@ -62,6 +62,18 @@ func nonceKeyProblem(v string) string {
 		}
 	}
 	return fmt.Sprintf("is not base64 of at least %d random bytes (`openssl rand -base64 32`)", dpop.MinNonceKeyBytes)
+}
+
+// previousKeysProblem: a web-session key rotation's earlier keys, which the
+// gateway still accepts and never seals with — comma-separated, each one read
+// as nonceKeyProblem reads a key, an empty entry skipped.
+func previousKeysProblem(v string) string {
+	for _, k := range strings.Split(v, ",") {
+		if p := nonceKeyProblem(k); p != "" {
+			return fmt.Sprintf("is not comma-separated keys, each base64 of at least %d random bytes (`openssl rand -base64 32`)", dpop.MinNonceKeyBytes)
+		}
+	}
+	return ""
 }
 
 // redisDSNProblem: a redis:// DSN whose password is not a urlSecret — one
@@ -115,9 +127,43 @@ func envProblem(v string) string {
 }
 
 // deviceKeyVar is the sealed device key the deploy's `migrate --fetch` signs
-// with (the infra generator's swarm.DeviceKeyVar): the key file, base64 on
-// one line. Empty = none.
+// with (the infra generator's swarm.DeviceKeyVar). Accepted in both forms
+// everywhere (B33): the key file base64 on one line (what a .env holds) or
+// the PEM itself (what a CI secret holds). The fetch delivers the one-line
+// form (normalizeDeviceKey), which every deploy target reads. Empty = none.
 const deviceKeyVar = "W17_DEVICE_KEY"
+
+// deviceKeyPEM reads a device key given as the PEM itself — with its line
+// breaks, or with them written as `\n` on one line — and returns the PEM.
+// ok is false when v is not a PEM key.
+func deviceKeyPEM(v string) ([]byte, bool) {
+	v = strings.Trim(strings.TrimSpace(v), `"`)
+	if !strings.Contains(v, "-----BEGIN") {
+		return nil, false
+	}
+	v = strings.ReplaceAll(strings.ReplaceAll(v, `\n`, "\n"), "\r", "")
+	var lines []string
+	for _, l := range strings.Split(v, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	pem := []byte(strings.Join(lines, "\n") + "\n")
+	if _, err := dpop.ParseKeyPEM(pem); err != nil {
+		return nil, false
+	}
+	return pem, true
+}
+
+// normalizeDeviceKey turns a PEM device key into the one-line base64 form the
+// deploys read (a .env holds one line per value; the cloud env.jq decodes it
+// back). Any other value is returned unchanged.
+func normalizeDeviceKey(v string) string {
+	if pem, ok := deviceKeyPEM(v); ok {
+		return base64.StdEncoding.EncodeToString(pem)
+	}
+	return v
+}
 
 // deviceKeyProblem: a device key the deploy would fail on — after the images
 // moved — rather than here.
@@ -127,14 +173,17 @@ func deviceKeyProblem(v string) string {
 		return ""
 	}
 	if strings.Contains(v, "-----BEGIN") {
-		return "is the PEM itself — a .env holds one line per value: put `base64 < <key file> | tr -d '\\n'` here"
+		if _, ok := deviceKeyPEM(v); ok {
+			return ""
+		}
+		return "is not a PKCS #8 PEM private key (the file `W17_DPOP_KEY=<file> w17ctl key public` made) — give the PEM, or its base64 on one line"
 	}
 	pem, err := base64.StdEncoding.DecodeString(v)
 	if err != nil {
-		return "is not base64 (`base64 < <key file> | tr -d '\\n'` of the file `W17_DPOP_KEY=<file> w17ctl key public` made)"
+		return "is not base64 (`base64 < <key file> | tr -d '\\n'` of the file `W17_DPOP_KEY=<file> w17ctl key public` made) nor the PEM itself"
 	}
 	if _, err := dpop.ParseKeyPEM(pem); err != nil {
-		return "does not decode to a device key — want `base64 < <key file> | tr -d '\\n'` of the file `W17_DPOP_KEY=<file> w17ctl key public` made"
+		return "does not decode to a device key — want the PEM, or `base64 < <key file> | tr -d '\\n'`, of the file `W17_DPOP_KEY=<file> w17ctl key public` made"
 	}
 	return ""
 }
@@ -251,8 +300,13 @@ func valuesProblems(values map[string]map[string]string) []string {
 			case natsTokenVar:
 				p = natsTokenProblem(v)
 			}
-			if p == "" && strings.HasSuffix(k, "_DPOP_NONCE_KEY") {
+			// The web-session key a v0.3 gateway seals its cookie with is
+			// read as the nonce key is (gateway dpopedge web_session.go).
+			if p == "" && (strings.HasSuffix(k, "_DPOP_NONCE_KEY") || strings.HasSuffix(k, "_WEB_SESSION_KEY")) {
 				p = nonceKeyProblem(v)
+			}
+			if p == "" && strings.HasSuffix(k, "_WEB_SESSION_PREVIOUS_KEYS") {
+				p = previousKeysProblem(v)
 			}
 			if p == "" {
 				p = redisDSNProblem(v)

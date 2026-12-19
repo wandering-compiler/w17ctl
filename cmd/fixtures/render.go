@@ -45,7 +45,7 @@ type RenderCmd struct {
 	Group       string   `name:"group" placeholder:"GROUP" help:"Only render this group; empty = EVERY group. Unlike apply, rendering is not the moment to choose what a database gets — the binary picks a group at seed time, from what is here."`
 	FixturesDir string   `name:"fixtures-dir" placeholder:"DIR" default:"fixtures" help:"Root of the authoring fixtures tree: <dir>/<domain>/<name>.json, or <dir>/<domain>/<group>/<name>.json."`
 	Out         string   `name:"out" placeholder:"DIR" default:"w17/fixtures" help:"Where the rendered artefacts go. This is the directory '<binary> fixtures apply --fixtures' defaults to."`
-	Console     string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console FixtureFetch service. Optional — falls back to the console you are logged into (w17ctl login), then the binary's compile-time default."`
+	Console     string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console FixtureFetch service. Optional — falls back to the console you are logged into (w17ctl login), then the binary's compile-time default."`
 	Prune       bool     `name:"prune" default:"true" negatable:"" help:"Delete rendered artefacts with no fixture behind them any more. On by default: a deleted fixture whose render survives is rows that come back on the next seed, with nothing in the tree explaining them."`
 }
 

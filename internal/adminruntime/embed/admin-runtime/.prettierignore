@@ -1,0 +1,3 @@
+# A copy of ts/mf2/src (tools/admin-mf2.sh): formatted where it is authored,
+# and held byte for byte to it by `tools/admin-mf2.sh check`.
+src/mf2/

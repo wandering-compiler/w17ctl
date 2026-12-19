@@ -127,12 +127,12 @@ func (s *Stress) run(bin string) error {
 	cmd := exec.Command(bin, s.args()...)
 	if s.RPC != "" {
 		// An environment variable, as w17ctl test passes it.
-		cmd.Env = append(os.Environ(), "E2E_RPC="+rpcAddress(s.RPC))
+		cmd.Env = append(os.Environ(), e2eVar("E2E_RPC", rpcAddress(s.RPC))...)
 	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := runCmd(cmd); err != nil {
-		return fmt.Errorf("stress run failed (a threshold was breached or the target was unreachable)")
+		return runnerFailed(err, "stress run failed (a threshold was breached or the target was unreachable)")
 	}
 	return nil
 }

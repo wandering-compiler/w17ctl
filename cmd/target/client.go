@@ -38,7 +38,7 @@ type ClientGenerateCmd struct {
 	Lock        string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file (relative paths resolve from cwd)."`
 	ProtoRoot   string `name:"proto-root" placeholder:"DIR" help:"Directory to walk for .proto sources (relative to --project-root; default the lock's proto dir)."`
 	ProjectRoot string `name:"project-root" placeholder:"DIR" help:"Project root for resolving output_root in lock.clients[] (default cwd)."`
-	Console     string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console CodegenService. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console     string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console CodegenService. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ClientGenerateCmd) Run() error {
@@ -88,7 +88,7 @@ func (c *ClientGenerateCmd) Run() error {
 // message).
 type ClientAddCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 
 	// Non-interactive overrides — when every flag is set the
 	// wizard skips prompting + runs straight to validation +
@@ -102,6 +102,9 @@ type ClientAddCmd struct {
 	// be REST-addressable — right for a project whose entire API is its
 	// REST API, and impossible for one that keeps most of itself on gRPC.
 	RestSurface string `name:"rest-surface" placeholder:"NAME" help:"Scope the client to one (w17.rest_api) surface by its name (e.g. \"public\"). Empty = the whole project, which requires every method to have a REST route."`
+	// Server ships a server-side handler beside the client: `next` is the
+	// same-origin API proxy a Next frontend mounts at app/api/[...path].
+	Server string `name:"server" placeholder:"NAME" help:"Also emit a server-side handler: next (the same-origin API proxy of a Next frontend: server/proxy.ts + server/next.ts). TypeScript core or react clients on codegen v0.3. Default: none."`
 }
 
 // clientFrameworks / clientLanguages / clientWires drive the
@@ -152,6 +155,17 @@ func parseClientWire(s string) (string, error) {
 	return "", fmt.Errorf("unknown wire %q (one of: %s)", s, strings.Join(clientWires, ", "))
 }
 
+// parseClientServer validates a server-handler token: "" / none ships none.
+func parseClientServer(s string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "none":
+		return "", nil
+	case "next":
+		return "next", nil
+	}
+	return "", fmt.Errorf("unknown server %q (one of: next, none)", s)
+}
+
 func (c *ClientAddCmd) Run() error {
 	// Serialise the read → EditLock → write below against
 	// concurrent lock-mutating runs so the second write can't clobber the
@@ -171,6 +185,10 @@ func (c *ClientAddCmd) Run() error {
 		return fmt.Errorf("client add: %w", err)
 	}
 
+	server, err := parseClientServer(c.Server)
+	if err != nil {
+		return fmt.Errorf("client add: %w", err)
+	}
 	prompter := prompter.NewStdinPrompter()
 	framework, language, outputRoot, wire, err := runClientAddWizard(prompter, view.GetClients(), c)
 	if err != nil {
@@ -185,6 +203,7 @@ func (c *ClientAddCmd) Run() error {
 				Language:    language,
 				OutputRoot:  outputRoot,
 				Wire:        wire,
+				Server:      server,
 			},
 		},
 	})
@@ -283,7 +302,7 @@ func runClientAddWizard(p prompter.Prompter, existing []*codegenpb.LockClientStu
 // surfaced in the friendly shape.
 type ClientListCmd struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ClientListCmd) Run() error {
@@ -297,8 +316,12 @@ func (c *ClientListCmd) Run() error {
 		return nil
 	}
 	for _, cl := range clients {
-		fmt.Fprintf(core.Stdout, "%s/%s at %s (wire=%s, rest_surface=%s)\n",
-			cl.GetFramework(), cl.GetLanguage(), cl.GetOutputRoot(), cl.GetWire(), surfaceLabel(cl.GetRestSurface()))
+		server := ""
+		if cl.GetServer() != "" {
+			server = ", server=" + cl.GetServer()
+		}
+		fmt.Fprintf(core.Stdout, "%s/%s at %s (wire=%s, rest_surface=%s%s)\n",
+			cl.GetFramework(), cl.GetLanguage(), cl.GetOutputRoot(), cl.GetWire(), surfaceLabel(cl.GetRestSurface()), server)
 	}
 	return nil
 }
@@ -321,8 +344,9 @@ type ClientSetCmd struct {
 	Framework   *string `name:"framework" placeholder:"NAME" help:"One of: core, react, react-native, vue."`
 	Language    *string `name:"language" placeholder:"NAME" help:"One of: typescript, javascript."`
 	Wire        *string `name:"wire" placeholder:"NAME" help:"One of: json, protobuf, unspecified."`
+	Server      *string `name:"server" placeholder:"NAME" help:"The server-side handler: next (the same-origin API proxy of a Next frontend), or none."`
 	LockPath    string  `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console     string  `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console     string  `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ClientSetCmd) Run() error {
@@ -354,8 +378,15 @@ func (c *ClientSetCmd) Run() error {
 		}
 		in.Wire = &v
 	}
-	if in.RestSurface == nil && in.Framework == nil && in.Language == nil && in.Wire == nil {
-		return fmt.Errorf("client set: nothing to change — give at least one of --rest-surface, --framework, --language, --wire")
+	if c.Server != nil {
+		v, err := parseClientServer(*c.Server)
+		if err != nil {
+			return fmt.Errorf("client set: %w", err)
+		}
+		in.Server = &v
+	}
+	if in.RestSurface == nil && in.Framework == nil && in.Language == nil && in.Wire == nil && in.Server == nil {
+		return fmt.Errorf("client set: nothing to change — give at least one of --rest-surface, --framework, --language, --wire, --server")
 	}
 	if err := core.EditLockOnDisk("client set", c.Console, c.LockPath, &codegenpb.LockEditIntent{
 		Intent: &codegenpb.LockEditIntent_SetClientStub{SetClientStub: in},
@@ -371,7 +402,7 @@ func (c *ClientSetCmd) Run() error {
 type ClientRemoveCmd struct {
 	OutputRoot string `arg:"" name:"output-root" help:"The entry's output root, as 'target client list' prints it."`
 	LockPath   string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console    string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console    string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ClientRemoveCmd) Run() error {

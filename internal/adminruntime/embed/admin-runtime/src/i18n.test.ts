@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { adminUiLanguage, makeTranslator, translatorFor } from "./i18n";
 import type { AdminCatalogs } from "./i18n";
+import { Money } from "./mf2";
 
 // The admin's gettext runtime.
 //
@@ -70,6 +71,19 @@ describe("adminUiLanguage", () => {
   });
 });
 
+describe("browser languages", () => {
+  it("reads navigator.language when the browser lists no languages", () => {
+    Object.defineProperty(window.navigator, "language", { value: "de-AT", configurable: true });
+    Object.defineProperty(window.navigator, "languages", { value: [], configurable: true });
+    expect(adminUiLanguage(catalogs, "en")).toBe("de");
+  });
+  it("falls to the default when the browser announces nothing", () => {
+    Object.defineProperty(window.navigator, "language", { value: "", configurable: true });
+    Object.defineProperty(window.navigator, "languages", { value: [], configurable: true });
+    expect(adminUiLanguage(catalogs, "cs")).toBe("cs");
+  });
+});
+
 describe("makeTranslator", () => {
   it("translates a known msgid and substitutes params", () => {
     const t = makeTranslator(catalogs, "cs");
@@ -115,5 +129,92 @@ describe("translatorFor", () => {
   it("degrades to identity for a spec with no catalogs", () => {
     withNavigatorLanguage("cs");
     expect(translatorFor({ default_language: "en" })("Save")).toBe("Save");
+  });
+});
+
+describe("MF2 catalogs", () => {
+  // As the build compiles them: `{n} rows` and its Czech plural, and the
+  // msgid compiled as a source message under "".
+  const v = (name: string) => ({
+    type: "expression" as const,
+    arg: { type: "variable" as const, name },
+  });
+  const mf2: AdminCatalogs = {
+    "": { "{n} rows": { type: "message", declarations: [], pattern: [v("n"), " rows"] } },
+    cs: {
+      "{n} rows": {
+        type: "select",
+        declarations: [
+          {
+            type: "input",
+            name: "n",
+            value: { ...v("n"), function: { type: "function", name: "number" } },
+          },
+        ],
+        selectors: [{ type: "variable", name: "n" }],
+        variants: [
+          { keys: [{ type: "literal", value: "one" }], value: [v("n"), " řádek"] },
+          { keys: [{ type: "literal", value: "few" }], value: [v("n"), " řádky"] },
+          { keys: [{ type: "*" }], value: [v("n"), " řádků"] },
+        ],
+      },
+      Save: "Uložit",
+    },
+  };
+  it("formats a compiled message in the catalog's language", () => {
+    const t = makeTranslator(mf2, "cs", "en");
+    expect(t("{n} rows", { n: 1 })).toBe("1 řádek");
+    expect(t("{n} rows", { n: 3 })).toBe("3 řádky");
+    expect(t("{n} rows", { n: 1234 })).toBe("1 234 řádků");
+    expect(t("Save")).toBe("Uložit");
+  });
+  it("falls back to the source message, then the msgid", () => {
+    const t = makeTranslator(mf2, "de", "en");
+    expect(t("{n} rows", { n: 1234 })).toBe("1,234 rows");
+    expect(t("Plain")).toBe("Plain");
+  });
+  it("formats the default language's compiled message for a gap in the viewer's", () => {
+    const t = makeTranslator(mf2, "de", "cs");
+    expect(t("{n} rows", { n: 3 })).toBe("3 řádky");
+  });
+  it("formats a source message in en when the surface names no default", () => {
+    const t = makeTranslator(mf2, "de");
+    expect(t("{n} rows", { n: 1234 })).toBe("1,234 rows");
+  });
+  it("reads a gettext string under the sources key as no source", () => {
+    const t = makeTranslator({ "": { "{n} rows": "{n} rows!" } }, "en");
+    expect(t("{n} rows", { n: 2 })).toBe("2 rows");
+  });
+  it("passes each kind of row value to MF2 as what it is", () => {
+    const echo: AdminCatalogs = {
+      "": { "{x}": { type: "message", declarations: [], pattern: [v("x")] } },
+    };
+    const t = makeTranslator(echo, "en", "en");
+    // en is left to right: no isolating controls around a value (bidiFor).
+    const fsi = (s: string) => s;
+    expect(t("{x}", { x: 1234 })).toBe("1,234");
+    expect(t("{x}", { x: 12n })).toBe("12");
+    expect(t("{x}", { x: "text" })).toBe(fsi("text"));
+    expect(t("{x}", { x: new Money("1250", 2, "") })).toBe("12.50");
+    expect(t("{x}", { x: true })).toBe(fsi("true"));
+    expect(t("{x}", { x: null })).toBe(fsi("null"));
+    expect(t("{x}", { x: new Date(Date.UTC(2026, 11, 14, 9, 30)) })).not.toBe("{x}");
+    expect(t("{x}")).not.toBe("");
+  });
+});
+
+describe("bidi isolation by the language's direction", () => {
+  const echo: AdminCatalogs = {
+    "": {
+      "{x}": {
+        type: "message",
+        declarations: [],
+        pattern: [{ type: "expression", arg: { type: "variable", name: "x" } }],
+      },
+    },
+  };
+  it("keeps the isolating controls in a right-to-left language only", () => {
+    expect(makeTranslator(echo, "ar", "ar")("{x}", { x: "a" })).toBe("\u2068a\u2069");
+    expect(makeTranslator(echo, "cs", "cs")("{x}", { x: "a" })).toBe("a");
   });
 });

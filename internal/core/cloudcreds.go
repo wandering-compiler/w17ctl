@@ -7,9 +7,10 @@ import (
 
 // CloudCredentialArgs are the `docker run` arguments that hand a container
 // the invoking person's own cloud credentials for target kind (aws-ecs |
-// gcp-cloudrun): the variables passed through BY NAME (never their values on
-// a command line), the CLI configuration directories mounted read-only under
-// home (the container's $HOME, or where a caller copies them from).
+// gcp-cloudrun | azure-containerapps): the variables passed through BY NAME
+// (never their values on a command line), the CLI configuration directories
+// mounted read-only under home (the container's $HOME, or where a caller
+// copies them from).
 func CloudCredentialArgs(kind, home string) []string {
 	var args []string
 	user, _ := os.UserHomeDir()
@@ -31,6 +32,19 @@ func CloudCredentialArgs(kind, home string) []string {
 			args = append(args, "-v", f+":/run/gcp-credentials.json:ro", "-e", "GOOGLE_APPLICATION_CREDENTIALS=/run/gcp-credentials.json")
 		}
 		mount(filepath.Join(user, ".config", "gcloud"), home+"/.config/gcloud")
+	case "azure-containerapps":
+		// `az login` (~/.azure) for the az CLI and Terraform's Azure CLI
+		// authentication; a service principal or workload identity through
+		// the AZURE_* / ARM_* variables the CLI and the providers read.
+		for _, v := range []string{
+			"AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "AZURE_CLIENT_SECRET", "AZURE_FEDERATED_TOKEN_FILE",
+			"ARM_CLIENT_ID", "ARM_TENANT_ID", "ARM_SUBSCRIPTION_ID", "ARM_CLIENT_SECRET", "ARM_USE_OIDC", "ARM_OIDC_TOKEN", "ARM_USE_MSI", "ARM_USE_CLI",
+		} {
+			if os.Getenv(v) != "" {
+				args = append(args, "-e", v)
+			}
+		}
+		mount(filepath.Join(user, ".azure"), home+"/.azure")
 	}
 	return args
 }

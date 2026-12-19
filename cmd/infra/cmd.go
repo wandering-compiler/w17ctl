@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/prompter"
@@ -20,16 +21,17 @@ import (
 
 // Cmd is `w17ctl infra`.
 type Cmd struct {
-	Init     InitCmd     `cmd:"" help:"Choose the project's infrastructure — per environment swarm (your own server), aws-ecs or gcp-cloudrun — with its edge, TLS, database backups and server setup. Prompts; every question has a flag. Writes w17/infra.yaml (yours, commit it); the next codegen renders deploy/<env>/."`
+	Init     InitCmd     `cmd:"" help:"Choose the project's infrastructure — per environment swarm (your own server), aws-ecs, gcp-cloudrun or azure-containerapps — with its edge, TLS, database backups and server setup. Prompts; every question has a flag. Writes w17/infra.yaml (yours, commit it); the next codegen renders deploy/<env>/."`
 	Update   UpdateCmd   `cmd:"" help:"Change the declared infrastructure. The same prompts, each defaulting to what w17/infra.yaml declares now; what they do not ask (workloads, the database offering, limits, your comments) stays."`
+	Env      EnvCmd      `cmd:"" help:"Add an environment as a whole (env add): w17/infra.yaml and the console at once. Remove one with infra remove --env."`
 	Show     ShowCmd     `cmd:"" help:"Print the declared infrastructure. --effective: every resolved value, with where it came from (w17/infra.yaml:<line> or default)."`
 	Remove   RemoveCmd   `cmd:"" help:"Remove one environment (--env) or the whole infrastructure. The next codegen deletes what it had generated for it."`
 	Set      SetCmd      `cmd:"" help:"Set values of w17/infra.yaml by path: w17ctl infra set workloads.web.port=3000 'environments.prod.database.backup={mode: daily}'. --env E prefixes environments.E. Comments and order stay; the console validates the whole file."`
-	Unset    UnsetCmd    `cmd:"" help:"Remove values of w17/infra.yaml by path (back to the default): w17ctl infra unset environments.prod.limits.PG_WORK_MEM."`
+	Unset    UnsetCmd    `cmd:"" help:"Remove values of w17/infra.yaml by path (back to the default): w17ctl infra unset environments.prod.swarm.limits.PG_WORK_MEM."`
 	Target   TargetCmd   `cmd:"" help:"Add or remove a target — a place environments deploy onto (a server, a cloud account)."`
 	Workload WorkloadCmd `cmd:"" help:"Add or remove a workload: a container w17 did not generate (a frontend, a Python or Rust service), or the tuning of a generated bundle."`
-	Migrate  MigrateCmd  `cmd:"" help:"Move a lock's infra block into w17/infra.yaml (once; every infra edit does it too)."`
-	Plan     PlanCmd     `cmd:"" help:"What a deploy of an environment would change: the rendered stack against what the server runs (swarm), or terraform plan (aws-ecs / gcp-cloudrun)."`
+	Migrate  MigrateCmd  `cmd:"" help:"Bring w17/infra.yaml to the form the project's codegen version reads: a lock's infra block moved into the file; on v0.3, a file written the 0.2 way (ssh / region / edge / limits … beside kind, archive_timeout_s, route.host) rewritten into swarm: / cloud: blocks, durations and hosts, with the defaults that depend on an environment's name written out. Every infra edit does it too."`
+	Plan     PlanCmd     `cmd:"" help:"What a deploy of an environment would change: the rendered stack against what the server runs (swarm), or terraform plan (aws-ecs / gcp-cloudrun / azure-containerapps)."`
 	Setup    SetupCmd    `cmd:"" help:"Prepare an environment's server (swarm): copy deploy/<env>/install to the target's ssh and run setup.sh there as root, with your own SSH key."`
 	Recover  RecoverCmd  `cmd:"" help:"A dead server's environment on a new one (swarm): setup.sh on --to, the stack's files and the values from the console, then every backed-up database server restored from its latest backup (install/recover.sh) after you confirm the old server is off. Deploys nothing: the deploy that follows starts the databases."`
 	Restore  RestoreCmd  `cmd:"" help:"One database of a running swarm environment back from its server's latest backup (install/restore-db.sh): a side instance, a dump of the database from it, the current one kept as <db>_before_restore_<ts>, the dump restored and migrated by the release running now. --drop-previous <ts> drops a kept copy."`
@@ -37,31 +39,40 @@ type Cmd struct {
 
 // flags are the pre-answers shared by init and update.
 type flags struct {
-	Target         string            `name:"target" help:"swarm | aws-ecs | gcp-cloudrun."`
-	Env            []string          `name:"env" help:"Environment names (repeatable or comma-separated), e.g. prod,staging."`
-	Domain         map[string]string `name:"domain" help:"Per environment: --domain prod=example.com."`
-	Host           map[string]string `name:"host" help:"Override one surface's host: --host prod:app-api=api.example.com (the surface keys are <domain>-<api|rpc|mcp|admin>, listed in deploy/<env>/README.md); swarm also takes a port: --host prod:app-rpc=api.example.com:50051. none keeps a surface unpublished (--host prod:app-rpc=none); swarm puts an MCP surface on another surface's host with /mcp (--host prod:app-mcp=api.example.com/mcp)."`
-	Edge           string            `name:"edge" help:"swarm: caddy | nginx."`
-	TLS            string            `name:"tls" help:"swarm: acme | custom (custom = caddy only)."`
-	AcmeEmail      string            `name:"acme-email" help:"swarm + acme: Let's Encrypt account e-mail."`
-	Backups        string            `name:"backups" help:"on | off."`
-	BackupKeepDays int               `name:"backup-keep-days" help:"Days of history (PITR window). Default 30."`
-	BackupSchedule string            `name:"backup-schedule" help:"Daily base backup cron. Default \"0 3 * * *\"."`
-	VerifySchedule string            `name:"verify-schedule" help:"Nightly restore test cron. Default \"0 4 * * *\"."`
-	ArchiveTimeout int               `name:"archive-timeout-s" help:"Most seconds of data a dead server may lose. Default 60."`
-	Alert          string            `name:"alert" help:"sentry | none."`
-	InstallDocker  string            `name:"host-install-docker" help:"swarm: yes | no."`
-	Firewall       string            `name:"host-firewall" help:"swarm: yes | no — no leaves your firewall alone."`
-	SSHNoPassword  string            `name:"host-ssh-no-password" help:"swarm: yes | no."`
-	SSH            map[string]string `name:"ssh" help:"swarm, per environment: --ssh prod=root@203.0.113.10 (user@host[:port]; none clears)."`
-	Plugin         map[string]string `name:"plugin" help:"swarm: run a plugin activation's services beside the project, on this environment's machine. Name the image of each service its plugin leaves to you: --plugin prod:codegen.worker=bundle:app-server (or image:<name from deploy/images.custom.txt>); then --plugin prod:codegen.worker.replicas=2 (also cpus, memory, command — comma-separated argv). --plugin prod:codegen=on deploys an activation whose plugin leaves no service to you; --plugin prod:codegen=none stops deploying it. To run an activation on another machine, give it target: <another swarm target> in w17/infra.yaml."`
-	Region         string            `name:"region" help:"aws-ecs / gcp-cloudrun: region."`
-	Account        string            `name:"account" help:"aws-ecs: account id; gcp-cloudrun: project id."`
-	LockPath       string            `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console        string            `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Target          string            `name:"target" help:"swarm | aws-ecs | gcp-cloudrun | azure-containerapps."`
+	Env             []string          `name:"env" help:"Environment names (repeatable or comma-separated), e.g. prod,staging."`
+	Domain          map[string]string `name:"domain" help:"Per environment: --domain prod=example.com."`
+	Host            map[string]string `name:"host" help:"Override one surface's host: --host prod:app-api=api.example.com (the surface keys are <domain>-<api|rpc|mcp|admin>, listed in deploy/<env>/README.md); swarm also takes a port: --host prod:app-rpc=api.example.com:50051. none keeps a surface unpublished (--host prod:app-rpc=none); swarm puts an MCP surface on another surface's host with /mcp (--host prod:app-mcp=api.example.com/mcp)."`
+	Edge            string            `name:"edge" help:"swarm: caddy | nginx."`
+	TLS             string            `name:"tls" help:"swarm: acme | custom (custom = caddy only)."`
+	AcmeEmail       string            `name:"acme-email" help:"swarm + acme: Let's Encrypt account e-mail."`
+	Backups         string            `name:"backups" help:"on | off."`
+	BackupKeepDays  int               `name:"backup-keep-days" help:"Days of history (PITR window). Default 30."`
+	BackupSchedule  string            `name:"backup-schedule" help:"Daily base backup cron. Default \"0 3 * * *\"."`
+	VerifySchedule  string            `name:"verify-schedule" help:"Nightly restore test cron. Default \"0 4 * * *\"."`
+	ArchiveTimeout  time.Duration     `name:"archive-timeout" help:"Most data a dead server may lose, as a duration (whole seconds): 60s, 5m. Default 60s."`
+	ArchiveTimeoutS int               `name:"archive-timeout-s" hidden:"" help:"Deprecated — use --archive-timeout (a duration: 60s)."`
+	Alert           string            `name:"alert" help:"sentry | none."`
+	InstallDocker   string            `name:"host-install-docker" help:"swarm: yes | no."`
+	Firewall        string            `name:"host-firewall" help:"swarm: yes | no — no leaves your firewall alone."`
+	SSHNoPassword   string            `name:"host-ssh-no-password" help:"swarm: yes | no."`
+	SSH             map[string]string `name:"ssh" help:"swarm, per environment: --ssh prod=root@203.0.113.10 (user@host[:port]; none clears)."`
+	Plugin          map[string]string `name:"plugin" help:"swarm: run a plugin activation's services beside the project, on this environment's machine. Name the image of each service its plugin leaves to you: --plugin prod:codegen.worker=bundle:app-server (or image:<name from deploy/images.custom.txt>); then --plugin prod:codegen.worker.replicas=2 (also cpus, memory, command — comma-separated argv). --plugin prod:codegen=on deploys an activation whose plugin leaves no service to you; --plugin prod:codegen=none stops deploying it. To run an activation on another machine, give it target: <another swarm target> in w17/infra.yaml."`
+	Region          string            `name:"region" help:"aws-ecs / gcp-cloudrun / azure-containerapps: region."`
+	Account         string            `name:"account" help:"aws-ecs: account id; gcp-cloudrun: project id; azure-containerapps: subscription id."`
+	LockPath        string            `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
+	Console         string            `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (f flags) answers() Answers {
+	archiveTO := int(f.ArchiveTimeout / time.Second)
+	if f.ArchiveTimeoutS != 0 {
+		// Contract review B8: durations are durations everywhere.
+		core.Deprecated("--archive-timeout-s", fmt.Sprintf("--archive-timeout %ds", f.ArchiveTimeoutS))
+		if archiveTO == 0 {
+			archiveTO = f.ArchiveTimeoutS
+		}
+	}
 	var envs []string
 	for _, e := range f.Env {
 		envs = append(envs, splitList(e)...)
@@ -70,7 +81,7 @@ func (f flags) answers() Answers {
 		Target: f.Target, Envs: envs, Domain: f.Domain, Hosts: f.Host,
 		Edge: f.Edge, TLS: f.TLS, AcmeEmail: f.AcmeEmail,
 		Backups: f.Backups, KeepDays: f.BackupKeepDays, BaseSchedule: f.BackupSchedule,
-		VerifySched: f.VerifySchedule, ArchiveTO: f.ArchiveTimeout, Alert: f.Alert,
+		VerifySched: f.VerifySchedule, ArchiveTO: archiveTO, Alert: f.Alert,
 		InstallDock: f.InstallDocker, Firewall: f.Firewall, SSHNoPass: f.SSHNoPassword, SSH: f.SSH,
 		Plugins: f.Plugin,
 		Region:  f.Region, Account: f.Account,
@@ -142,7 +153,7 @@ func printNextSteps(in *codegenpb.LockInfra) {
 	}
 	fmt.Fprintln(core.Stdout, "  2. w17ctl secrets set --env <env> …     — each service's values, as its .env.example names them (or the project's page)")
 	fmt.Fprintln(core.Stdout, "  3. a machine account with Deploy access — the project's page → Deploy access to <env>; the deploy fetches with its token")
-	fmt.Fprintln(core.Stdout, "  4. w17ctl ci init                       — the build and deploy workflows")
+	fmt.Fprintln(core.Stdout, "  4. w17ctl target ci init                — the build and deploy workflows")
 }
 
 // ShowCmd is `w17ctl infra show`.
@@ -150,7 +161,7 @@ type ShowCmd struct {
 	Effective bool   `name:"effective" help:"Every resolved value, with where it came from (w17/infra.yaml:<line>, or default)."`
 	Env       string `name:"env" help:"Only this environment (with --effective)."`
 	LockPath  string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console   string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console   string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ShowCmd) Run() error {
@@ -244,7 +255,7 @@ func (c *ShowCmd) Run() error {
 type RemoveCmd struct {
 	Env      string `name:"env" help:"Remove only this environment. Without it the whole infrastructure is removed."`
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *RemoveCmd) Run() error {

@@ -82,7 +82,10 @@ func staleBackendAddrWarnings(root string, writes []*codegenpb.GeneratedFile) []
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if !strings.HasSuffix(k, "_BACKEND_ADDR") {
+			// A dial address: `*_BACKEND_ADDR` until codegen 0.3,
+			// `<TARGET_BUNDLE>_ADDR` from it (contract review B22). A listen
+			// address names no host, so it never reaches the check below.
+			if !strings.HasSuffix(k, "_ADDR") {
 				continue
 			}
 			host := composeServiceHost(values[k])

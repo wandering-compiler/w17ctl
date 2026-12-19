@@ -44,7 +44,7 @@ func setActiveInitiative(root, name string) (string, error) {
 	return pname, nil
 }
 
-// CreateCmd — `w17ctl initiative create <name>`.
+// CreateCmd — `w17ctl initiative add <name>` (`create` is the deprecated alias).
 type CreateCmd struct {
 	Name string `arg:"" help:"New initiative name (a fresh local DB lineage)."`
 }

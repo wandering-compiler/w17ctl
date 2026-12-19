@@ -3,8 +3,10 @@
 package codegenversion
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -25,7 +27,7 @@ type Cmd struct {
 	Version  string `arg:"" optional:"" name:"version" help:"A release minor (v0.1) — the project then gets that minor's newest patch — or an exact release candidate (v0.2.0-rc.3), which the console serves only to a project opted in on its page in the console (Codegen). Omit it with --clear."`
 	Clear    bool   `name:"clear" help:"Remove the pin. A lock without one generates with v0.1, whatever newer minor the console carries, so the SDK pin moves back to v0.1 like a move to v0.1 does; a new project is always given a pin."`
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *Cmd) Run() error {
@@ -34,6 +36,14 @@ func (c *Cmd) Run() error {
 		return fmt.Errorf("codegen-version: pass a version or --clear, not both")
 	case !c.Clear && c.Version == "":
 		return fmt.Errorf("codegen-version: name a version (v0.1, or v0.2.0-rc.3) — or --clear to remove the pin")
+	}
+	before, _ := os.ReadFile(c.LockPath) // only for the age-path note below
+	// The SDK pin before the move: the console moves a pin of another line
+	// with the codegen version (to that line's floor, or clears it), so the
+	// lock after the edit no longer says what the project was on.
+	sdkBefore := ""
+	if lockAbs, err := filepath.Abs(c.LockPath); err == nil {
+		sdkBefore = sdkupdate.LockedVersion(filepath.Dir(filepath.Dir(lockAbs)))
 	}
 	if err := core.EditLockOnDisk("codegen-version", c.Console, c.LockPath, &codegenpb.LockEditIntent{
 		Intent: &codegenpb.LockEditIntent_SetCodegenVersion{
@@ -47,31 +57,48 @@ func (c *Cmd) Run() error {
 		// console carries — so clearing is a move to v0.1, and the SDK pin
 		// follows it like any other.
 		fmt.Fprintf(core.Stdout, "codegen-version: cleared — a lock without a pin generates with %s (lock re-signed)\n", noPinMinor)
-		return c.followSdk(noPinMinor)
+		return c.followSdk(noPinMinor, sdkBefore)
 	}
 	fmt.Fprintf(core.Stdout, "codegen-version: %s (lock re-signed — the next codegen generates with it)\n", c.Version)
-	return c.followSdk(c.Version)
+	if retiresAgePath(before, c.Version) {
+		fmt.Fprintf(core.Stdout, "codegen-version: the lock's age secrets path (secrets.mode / secrets.age_recipients) is retired from %s and was dropped — "+
+			"secret values come only from the console: `w17ctl secrets set --env <env> <service> KEY`, fetched at deploy by `w17ctl secrets fetch`. "+
+			"A .secrets.age the project still ships is read by 0.3 runtimes with a warning, and not from 0.4: move its values to the console, then delete it and its key\n", c.Version)
+	}
+	return c.followSdk(c.Version, sdkBefore)
 }
 
 // noPinMinor is what a lock without codegen_version generates with (the
 // guide topic cli.codegen-versions); the console holds the same rule.
 const noPinMinor = "v0.1"
 
+// ageFormatSince is the first codegen minor whose lock (format v2) has no age
+// secrets path — the console's own constant for it, which the console applies
+// when it signs the move (retiring the age secrets).
+const ageFormatSince = "v0.3"
+
+// retiresAgePath reports whether moving a lock whose bytes were `before` to
+// version v drops an age recipient it recorded, so the command can say so:
+// the console drops it silently, as part of the format change.
+func retiresAgePath(before []byte, v string) bool {
+	if !semver.IsValid(v) || semver.Compare(semver.MajorMinor(v), ageFormatSince) < 0 {
+		return false
+	}
+	return bytes.Contains(before, []byte("age_recipients:")) && bytes.Contains(before, []byte("- age1"))
+}
+
 // followSdk keeps the lock's SDK pin on the codegen minor: the code a minor's
 // engine writes builds against that minor's SDK, in both directions. Back
 // (v0.2 → v0.1), the engine's code may not build against a newer SDK; forward,
 // the SDK floor refuses the codegen until the SDK moves. Either way the pin
 // moves to that minor's newest release, and nothing else would move it.
-func (c *Cmd) followSdk(v string) error {
+// cur is the SDK pin before the move. The console has already moved a pin of
+// another line to the new line's floor, or cleared it when it knows none; the
+// pin then goes to the line's newest release here.
+func (c *Cmd) followSdk(v, cur string) error {
 	if !semver.IsValid(v) || semver.MajorMinor(v) != v {
 		return nil // an exact release candidate is pinned by hand, SDK included
 	}
-	lockAbs, err := filepath.Abs(c.LockPath)
-	if err != nil {
-		return err
-	}
-	root := filepath.Dir(filepath.Dir(lockAbs))
-	cur := sdkupdate.LockedVersion(root)
 	if !semver.IsValid(cur) {
 		// Nothing to move, and nothing that says which SDK the project
 		// builds on: codegen falls back to the modules or the proxy. Said, so
@@ -97,7 +124,7 @@ func (c *Cmd) followSdk(v string) error {
 		// every generated go.mod from it); the hand-written modules move
 		// with `sdk update`.
 		if err != nil {
-			fmt.Fprintf(core.Stdout, "codegen-version: the project's SDK pin is %s, and no %s release of the SDK is published yet — `w17ctl sdk pin <a %s version>` and `w17ctl sdk update --version <it>` move it\n", cur, v, v)
+			fmt.Fprintf(core.Stdout, "codegen-version: the project's SDK pin was %s, which is not on %s, and no %s release of the SDK is published yet — `w17ctl sdk pin <a %s version>` and `w17ctl sdk update --version <it>` move it\n", cur, v, v, v)
 			return nil
 		}
 		if err := pinSdkVia(c.Console, c.LockPath, target); err != nil {

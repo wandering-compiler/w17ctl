@@ -173,6 +173,54 @@ describe("Login with device identity", () => {
     expect(window.localStorage.getItem("w17_admin_token")).toBe("t-1");
   });
 
+  // The gateway refuses a key the login request does not declare, so the form
+  // posts the request's own fields (spec.auth.login_fields): a custom login
+  // method with other names, and no public_computer, gets exactly those.
+  it("posts the login method's own fields, and no public_computer it does not take", async () => {
+    const spec = makeSpec({
+      dpop: true,
+      login_fields: { identifier: "handle", password: "passphrase" },
+    });
+    configureAuth(spec.auth);
+    const sent = server(() => json(200, { token: "t-1" }));
+    const onLogin = vi.fn();
+    render(
+      <MantineProvider>
+        <Login spec={spec} onLogin={onLogin} />
+      </MantineProvider>,
+    );
+    const user = await typeCredentials();
+    const box = screen.queryByLabelText("This is a public computer");
+    if (box) await user.click(box);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(onLogin).toHaveBeenCalled());
+    expect(JSON.parse(sent[0].body)).toEqual({ handle: "alice", passphrase: "hunter2" });
+  });
+
+  it("posts public_computer to a login method that takes it", async () => {
+    const spec = makeSpec({
+      dpop: true,
+      login_fields: { identifier: "email", password: "password", public_computer: true },
+    });
+    configureAuth(spec.auth);
+    const sent = server(() => json(200, { token: "t-1", public_computer: true }));
+    const onLogin = vi.fn();
+    render(
+      <MantineProvider>
+        <Login spec={spec} onLogin={onLogin} />
+      </MantineProvider>,
+    );
+    const user = await typeCredentials();
+    await user.click(screen.getByLabelText("This is a public computer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(onLogin).toHaveBeenCalled());
+    expect(JSON.parse(sent[0].body)).toEqual({
+      email: "alice",
+      password: "hunter2",
+      public_computer: true,
+    });
+  });
+
   it("signs in on a fresh key when the stored one was revoked", async () => {
     const spec = makeSpec({ dpop: true });
     configureAuth(spec.auth);

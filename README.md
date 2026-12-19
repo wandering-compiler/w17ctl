@@ -44,6 +44,15 @@ curl -fsSL https://get.w17.dev/install.sh | sh
 Installs into `/usr/local/bin`, verifying the download against the release's
 `SHA256SUMS` first — always, with no flag to skip it.
 
+Each release archive also carries signed build provenance, which says it was
+built by this repository's release workflow from the tag's commit. Check it
+with the GitHub CLI, by hand or through the installer:
+
+```sh
+gh attestation verify w17ctl_<tag>_linux_amd64.tar.gz --repo wandering-compiler/w17ctl
+curl -fsSL https://get.w17.dev/install.sh | sh -s -- --verify-provenance
+```
+
 ```sh
 curl -fsSL https://get.w17.dev/install.sh | sh -s -- --dir ~/.local/bin      # no root needed
 curl -fsSL https://get.w17.dev/install.sh | sh -s -- --version <tag> --dir ~/.local/bin
@@ -67,10 +76,11 @@ w17ctl login             # sign in to the console (a person's step — see below
 directory it is already running from. You do not have to remember the install
 line, and you do not have to know which tag is newest.
 
-It **invokes the installer above** rather than resolving the release itself,
-which is the point rather than an implementation detail: one place knows which
-release is newest, and that place already verifies the download against
-`SHA256SUMS`. It installs the newest stable release; prereleases are included
+It **never runs a downloaded script**: it downloads the release's archive and
+`SHA256SUMS` itself, refuses an archive that does not match (no flag skips the
+check), and replaces the binary atomically. The newest release is chosen by
+semver, as the installer chooses it, and without `--version` it never installs
+an older release than the one running. It installs the newest stable release; prereleases are included
 only while your binary is itself a prerelease (an old `v0.1.0-rc.N`), and
 `--stable` opts out of them,
 `--version <tag>` pins, `--dry-run` only reports what would be installed.
@@ -182,8 +192,15 @@ other literal and every comment stay on your machine. The sentences are found
 here (`sdk/go/tooling/i18nextract`), and one that is not a constant is warned
 about here.
 
-Nothing else is read: no Python, TypeScript or Rust source, no tests, no
-frontend code, no secrets file.
+A business tier written in Python, TypeScript or Rust is read by its own SDK's
+extractor, which w17ctl runs here in a container (`w17-i18n-extract-<language>`,
+built once per SDK version from the SDK the tier's image installs; Docker is the
+only requirement). What it sends is only the sentences, as a projection with
+nothing else in it. An extractor that cannot run is a warning naming the tier:
+its sentences are then missing from the catalogs.
+
+Nothing else is read: no other Python, TypeScript or Rust, no tests, no frontend
+code, no secrets file.
 
 w17ctl finds your project by walking parent directories to the nearest one
 holding `w17/`, so you can run it from anywhere inside the tree.
@@ -226,7 +243,7 @@ verification of a production console.
 | `guide topic <id>` / `guide topics [query]` | Print one topic of `w17/specs/` by its id, or list the `w17/specs/INDEX.md` lines matching a substring (all when empty). Offline; an unknown id exits non-zero with the closest ids. |
 
 | `version [--check]` | Print this binary's version, commit, build date and compiled-in console address. `--check` also asks the installer which release is newest and says whether you are behind — one network call, and it reports rather than fails when there is none. |
-| `update` | Upgrade this binary in place, into the directory it runs from. Invokes `install.sh` rather than resolving the release itself, so the download is verified against `SHA256SUMS` and there is only one implementation of "which release is newest". `--stable` refuses prereleases, `--version <tag>` pins, `--dir` targets elsewhere, `--dry-run` reports without installing. `--check` reports what is behind (inside a project also sdk/go and plugins); `--all` updates all of it. |
+| `update` | Upgrade this binary in place, into the directory it runs from. Downloads the release itself and verifies it against `SHA256SUMS` — it never runs a downloaded script — choosing the newest release by semver (never an older one than it runs, without `--version`). `--stable` refuses prereleases, `--version <tag>` pins, `--dir` targets elsewhere, `--dry-run` reports without installing. `--check` reports what is behind (inside a project also sdk/go and plugins); `--all` updates all of it. |
 | `report <kind>` | Tell w17 what is wrong, missing or unclear: `report bug\|docs\|feature\|security --title … -F body.md` (`--critical` for a blocking bug, `--topic` for docs); `report list` / `show <id>` / `withdraw <id>` follow it. Kept and triaged by the console; you are mailed when it ships. |
 
 ### Auth & organizations
@@ -328,8 +345,8 @@ so a token copied off a machine is useless without the key file.
   is sent with a proof only when `W17_DPOP_KEY` is set. w17ctl never deletes a
   key named by `W17_DPOP_KEY`; when it is revoked, make a new key and issue a
   new token for it. The CI configs codegen writes (`w17/ci/`, and the
-  `.github/workflows/w17-*.yaml` of `w17ctl ci`) take the key file's content
-  — the PEM, not the JWK — from the secret `W17_DEVICE_KEY` beside `W17_TOKEN`,
+  `.github/workflows/w17-*.yaml` of `w17ctl target ci`) take the key file's content
+  — the PEM, or its base64 on one line; not the JWK — from the secret `W17_DEVICE_KEY` beside `W17_TOKEN`,
   write it to a private file and point `W17_DPOP_KEY` at it. Leave the secret
   unset until the console binds devices: a console that does not refuses a
   signed call.
@@ -347,13 +364,13 @@ prepare inputs.
 | `connection <cmd>` | Wizard to add a DB/store connection to the lock (identity = connection name). Edits the signed lock. |
 | `domain <cmd>` / `module <cmd>` | Scaffold the `proto/domains/<domain>[/<module>]/w17.proto` cascade sentinel; `--with-example` seeds the four-layer (queries / mutations / business / types) shape. Pure local file writes. |
 | `template [<surface>]` | Prints a commented example `.proto` for one surface (domain, module, types, queries, mutations, business, rest, admin, events, subscribers, rpc, mcp, cli). A "how do I annotate X" reference; `--list` to enumerate. |
-| `target <cmd>` | Declare **what** codegen emits + **how** it deploys — the lock's `generated_code` entries: `client` (FE clients), `grpc-client` (Go client pkg), `business`, `binary` (composed binaries), `ci`, `scale` (prod replicas). All edit the signed lock. |
+| `target <cmd>` | Declare **what** codegen emits + **how** it deploys — the lock's `generated_code` entries: `client` (FE clients), `grpc-client` (Go client pkg), `business`, `binary` (composed binaries), `ci` (the GitHub build/deploy workflows + e2e CI configs), `scale` (prod replicas). All edit the signed lock. |
 | `plugin <cmd>` | List the console's plugin catalogue; `install` one (e.g. `auth`) into the project — stages its proto tree (activating it is naming it in `(w17.domain).plugins`); `update`, and for plugin authors `dev` / `gen` / `sign` / `render`. |
-| `secrets <cmd>` | Production-secrets (age tier): `init` mints a project age keypair; `encrypt` turns a plain `.secrets` into a committable `.secrets.age`. Runtime decrypts when a key is present, reads plain otherwise — seamless dev, strong devops. Local crypto only. |
-| `secrets set\|unset\|list\|pull\|open\|exec\|fetch` | An infrastructure environment's values, held by the console (no files in git): `set --env <env> SERVICE KEY…` seals each value to a write code from the project's page (every form, `--dir` and stdin included, merges: keys not written keep their values; `unset` removes one); `list` shows each key — a secret as set or empty, a variable with its value — with no read code, `--check` against the stack; `pull` reads one service's values back after a read code (`--seal-to` keeps them age-encrypted, `open` / `exec` use such a file); `fetch --env <env> --out DIR` is the deploy's read — as a `deploy-fetch` machine account (`W17_TOKEN`) with Deploy access to the environment, checked against every `.env.example`. |
-| `ci init\|update\|show\|remove` | The GitHub automation of the declared infrastructure: codegen then writes `.github/workflows/w17-ci.yaml`, `w17-build.yaml` and `w17-deploy-<env>.yaml` (prunes only its own). `show` prints what to set up in GitHub. |
-| `deploy --env <env> [--with-tests]` | One person's MVP/PoC shortcut: mint + pin migrations, codegen, fetch the environment's values from the console, build the images, then — for a swarm environment — ship them over SSH (no registry) and deploy blue/green on its server, or — for aws-ecs / gcp-cloudrun — apply its Terraform (`--state-bucket`). Always warns that it is not the recommended way. |
-| `infra <cmd>` | Where and how the project is deployed — swarm (your own servers), aws-ecs or gcp-cloudrun: environments, edge, TLS, backups, server setup. `init` / `update` prompt and write `w17/infra.yaml`; `show` / `remove`; the next codegen renders `deploy/<env>/`. |
+| `secrets init\|encrypt` | **Retired in w17 0.3** — refused, naming the console flow below. The age path (a key in the lock, a committed `.secrets.age`) is gone: secret values come only from the console. 0.3 runtimes still read a `.secrets.age` a project ships, with a deprecation warning at boot; 0.4 stops reading it. |
+| `secrets set\|unset\|list\|pull\|open\|exec\|fetch` | An infrastructure environment's values, held by the console (no files in git): `set --env <env> SERVICE KEY…` seals each value to a write code from the project's page (`--plain` variables need no code: the project's access is enough, and a key holding a secret is refused) (every form, `--dir` and stdin included, merges: keys not written keep their values; `unset` removes one); `list` shows each key — a secret as set or empty, a variable with its value — with no read code, `--check` against the stack; `pull` reads one service's values back after a read code — or only the keys it names (`pull --env <env> SERVICE KEY…`: the console reads and records only those) — (`--seal-to` keeps them age-encrypted, `open` / `exec` use such a file); `fetch --env <env> --out DIR` is the deploy's read — as a `deploy-fetch` machine account (`W17_TOKEN`) with Deploy access to the environment, checked against every `.env.example`. A store's variable (`W17_STORE_<NAME>_DSN`) must hold the identical value in every service that opens the store: `set --env <env> --store <name>` writes the one value to all of them (the services read from the `# store` markers of `deploy/<env>/services/*/.env.example`), setting it for a single service warns, and `fetch` refuses a store whose services disagree; through 0.3 `fetch` delivers a value still held under a store's 0.2 variable (its `# legacy` marker) under the new name, with a warning. |
+| `target ci init\|update\|show\|remove --workflows` | The GitHub automation of the declared infrastructure: codegen then writes `.github/workflows/w17-ci.yaml`, `w17-build.yaml` and `w17-deploy-<env>.yaml` (prunes only its own). `show` prints what to set up in GitHub. `target ci add\|list\|remove <provider>` declares the e2e CI configs for other providers (`w17/ci/<provider>/`). (`w17ctl ci …` is the deprecated spelling, until 0.4.) |
+| `deploy --env <env> [--with-tests]` | One person's MVP/PoC shortcut: mint + pin migrations, codegen, fetch the environment's values from the console, build the images, then — for a swarm environment — ship them over SSH (no registry) and deploy blue/green on its server, or — for aws-ecs / gcp-cloudrun / azure-containerapps — apply its Terraform (`--state-bucket`; on Azure `<storage account>/<container>`, signed in with `az login`). Always warns that it is not the recommended way. `--from <env>` (swarm, 0.3) promotes instead: it runs the environment's deploy workflow through `gh` on the images the other environment runs, as its last deploy recorded them — nothing built. |
+| `infra <cmd>` | Where and how the project is deployed — swarm (your own servers), aws-ecs, gcp-cloudrun or azure-containerapps: environments, edge, TLS, backups, server setup. `init` / `update` prompt and write `w17/infra.yaml`; `env add <name>` adds one environment as a whole (its entry with its own server or a shared one, domain `<name>.<domain>`, branch and stack name, and the console's environment of the same name; its secrets start empty); `infra env remove <name> [--on-server [--purge]]` takes one out (with `--on-server`, first off its server: its services, its hosts on the server's edge, its networks and firewall chain — the data only with `--purge`); `show` / `remove`; the next codegen renders `deploy/<env>/`. |
 | `client <cmd>` | Generated gRPC clients of THIRD-PARTY APIs (REST from OpenAPI, SOAP from WSDL): `generate` / `update` / `list` / `remove`, under `proto/clients/<name>/`. |
 | `sdk update` / `codegen-version [<v>]` | Move the project onto a new sdk/go release (no local Go toolchain needed; a bare update stays on the codegen minor the project generates with, `--version` crosses) / pin the codegen engine it generates with (a minor, or an exact release candidate; the SDK pin follows the minor). `update --all` does both. |
 | `certs` | Fill a directory with a local dev PKI (self-signed CA + CA-signed leaf) for the internal-mesh TLS switch (`W17_INTERNAL_TLS=on`). Idempotent — never overwrites. |
@@ -365,7 +382,7 @@ writes back what it returns.
 | Command | What it does · under the hood |
 |---|---|
 | `codegen` | Generate **all** derived code: Storage gRPC handlers + the ACL / eventbus / MCP bundles. Uploads every `.proto` under `proto/` to the console, which compiles the IR + emits the files; w17ctl writes them under `<root>/<gen_dir>/`. |
-| `verify` | Re-checks that every committed generated lock (ACL + eventbus) still matches the current proto — the CI drift hook paired with `codegen`. Asks the console; non-zero exit on drift. |
+| `verify` | Re-checks that every committed generated lock (ACL + eventbus) still matches the current proto — the CI drift hook paired with `codegen`. Asks the console; exit 5 on drift (1 when the checks could not run). |
 | `push` | Push everything (schema + fixtures + future artifact types) to the console in one call; the server diffs + stores. Every changed input MINTS a new stored migration — a CI step, not a dev loop (see the migrations guide). Builds the whole project; `--proto <file>` narrows it to those files and their imports, and a table that build leaves out is planned as a DROP the console refuses until `--decide <table>:table_drop=needs_confirm` confirms it. A directory is not accepted as `--proto`. |
 | `migrate generate` | Compile + push the schema; **the console plans the SQL migrations** (initial create vs. revision diff, auto-detected) and pins the lock target. `migrate list` shows history; `migrate push-raw` is the hand-authored-body escape hatch. To APPLY it, your generated server binary owns the fetch + apply step — w17ctl plans migrations, the binary that owns the database applies them. |
 | `fixtures <cmd>` | Apply console-rendered fixture seeds (parameterized upserts) to a connection's target store (DSN via `W17_TARGET_<CONN>` env). |
@@ -380,7 +397,7 @@ Snapshots + a compatibility engine + a review/merge gate. Git branch → initiat
 |---|---|
 | `initiative <cmd>` | Initiatives + snapshots: `current` / `list` / `show` / `materialize` / `push`. A git branch maps to an initiative; the first push lazily materializes it. Schema state lives in the console's generated storage. |
 | `compat <cmd>` | Compatibility **report** between two snapshots — DB / WIRE / API / EVENT findings + severity — with a dev/prod policy gate. `report --base --head`, or `against-trunk`. The console's compat engine does the analysis; w17ctl renders the verdict. |
-| `review <cmd>` | `open` / `show` / `approve` / `merge` a set of schema changes. Merging into a **prod-mode** env runs compat and **blocks BREAKING changes** (exit non-zero); dev warns + proceeds. |
+| `review <cmd>` | `open` / `show` / `approve` / `merge` a set of schema changes. Merging into a **prod-mode** env runs compat and **blocks BREAKING changes** (exit 5); dev warns + proceeds. |
 | `env <cmd>` | Deployment environments + mode (dev/prod). A prod-mode env turns the compat engine's BREAKING verdict into a hard merge block. |
 
 ### Local development
@@ -388,12 +405,87 @@ Docker + local project ergonomics. This is where w17ctl drives compose.
 
 | Command | What it does · under the hood |
 |---|---|
-| `stack <cmd>` | Local docker-compose lifecycle: `build` / `up` / `down` / `logs` / `ps` / `restart`. `down` drops the stack's volumes (its data, on a remote target the server's): it asks for the project name first, and without a terminal it is refused unless `--yes`; `--keep-volumes` keeps the data. `build` SYNCS the stores to your protos — it reads what each database holds, the console plans the difference, the client applies it; `--no-build` does only that. `up` runs the same sync after starting the containers (`--no-sync` to skip). A sync that would DROP a table or column, or RETYPE one, is refused with the list: `--lossy=apply` does it, `--lossy=snapshot` keeps a copy first (dumped inside the store's container when this machine has no `pg_dump`). Injects the project's unique host ports from `~/.w17/config.yaml`. |
+| `stack <cmd>` | Local docker-compose lifecycle: `build` / `up` / `down` / `logs` / `ps` / `restart`. `down` keeps the stack's volumes (its data) since 0.3 and says so; `down --volumes` drops them (on a remote target the server's data): it asks for the project name first, and without a terminal it is refused unless `--yes`. (`--keep-volumes` is accepted until 0.4; it is the default now.) `build` SYNCS the stores to your protos — it reads what each database holds, the console plans the difference, the client applies it; `--no-build` does only that. `up` runs the same sync after starting the containers (`--no-sync` to skip). A sync that would DROP a table or column, or RETYPE one, is refused with the list: `--lossy=apply` does it, `--lossy=snapshot` keeps a copy first (dumped inside the store's container when this machine has no `pg_dump`). Injects the project's unique host ports from `~/.w17/config.yaml`. |
 | `project <cmd>` | Dev-machine project registry: `list` / `import` / `remove` / `ports` / `ps` + run presets. Keeps **unique host ports across all installed projects** (no env-file juggling) in `~/.w17/config.yaml`. |
-| `db snapshot <cmd>` | Local dev DB snapshots scoped to the current initiative: `db snapshot save` / `list` / `activate` / `delete`. Branch-scoped checkpoints for fast switching. |
+| `db snapshot <cmd>` | Local dev DB snapshots scoped to the current initiative: `db snapshot save` / `list` / `activate` / `remove`. Branch-scoped checkpoints for fast switching. |
 | `test` | Run the generated e2e suite against a throwaway stack of its own: brings the project's compose up under a unique project name with dynamic host ports, syncs the stores, runs the suite as an external HTTP/MCP client, and tears the stack down (`--keep` leaves it running for debugging). |
-| `stress <target>` | Load-test a deployed gateway with the generated stress presets (each preset's `stress.yaml` plan); prints throughput/latency and fails on a breached threshold — usable as a CI load gate. |
-| `ui <cmd>` | Serve the local web app — a human-facing view + controller over the project registry, presets, and Docker stacks (the GUI counterpart to `project` / `stack`). `127.0.0.1` only, no image; `ui start` runs it in the background and `ui stop` stops it. |
+| `stress <target>` | Load-test a deployed gateway with the generated stress presets (each preset's `stress.yaml` plan); prints throughput/latency and fails on a breached threshold (exit 5) — usable as a CI load gate. |
+| `ui <cmd>` | Serve the local web app — a human-facing view + controller over the project registry, presets, and Docker stacks (the GUI counterpart to `project` / `stack`). `127.0.0.1` only, no image; `ui start` runs it in the background and `ui stop` stops it. Every request needs the server's session key: the link `ui start` opens carries it once and leaves a cookie (a script sends `Authorization: Bearer <key>` from `~/.w17/ui.json`, which only its owner can read), so another local user's process that reaches the port is refused. |
+
+## Exit codes
+
+Part of the contract: a script may branch on them, and none is ever
+repurposed.
+
+| Code | Meaning |
+|---|---|
+| `0` | ok |
+| `1` | operational error — the command could not do its job: network, credential, a missing or unreadable file, a console refusal that is not a verdict, a bug |
+| `2` | `migrate check` only: a change needs a decision (`--write` creates the file to decide in) |
+| `3` | `migrate check` only: the decision files need tidying (`--write`, or `--rewrite`) |
+| `4` | `migrate check --generated` only: the proto has changes not generated, or not pinned in the lock |
+| `5` | a gate failed — the command ran and the answer was no: `verify` found drift, `pentest` a violated control, `stress` a breached threshold, `review merge` / `compat` a BREAKING change into prod, `test` a failing scenario, `migrate verify-history` a drifted history |
+| `80` | usage error — an unknown command or flag, a missing argument |
+
+## Environment variables
+
+The variables below are part of w17ctl's contract (LTS from 1.0). A flag that
+reads one names it in its `--help`; the flag wins over the variable.
+
+| Variable | Read by | What |
+|---|---|---|
+| `W17_CONSOLE_ADDR` | every command that talks to a console (`--console`) | The console, `grpcs://host:port`. Falls back to the console you are logged in to, then the compiled-in one. |
+| `W17_TOKEN` | every console call | A machine account's token (CI, deployments) instead of the stored login. |
+| `W17_DPOP_KEY` | every console call | The device-key file `W17_TOKEN` is bound to (consoles that bind devices). |
+| `W17_DEVICE_KEY` | `secrets fetch`, the generated CI | The device key's content — the PEM, or its base64 on one line — that the CI writes to the file `W17_DPOP_KEY` names. |
+| `W17_PASSWORD`, `W17_MFA_CODE` | `login` | Password sign-in without a prompt; the second factor. |
+| `W17_CONSOLE_OAUTH_ISSUER` | `login` | The console's web API when it is not `https://<console host>`. |
+| `W17_CONSOLE_DPOP_ORIGIN` | every console call | The origin DPoP proofs name when the console is reached at another address. |
+| `W17_CONSOLE_TLS_SKIP_VERIFY` | every console call | `true` skips TLS verification for a development host only. |
+| `W17_PROJECT_ID` | every `--project` | The project, when not the lock's `project_id`. |
+| `W17_INITIATIVE` | every command that resolves the current initiative | The branch a CI job builds when its checkout has none (a detached commit) — a fallback, never an override of a real branch. |
+| `W17_HOME` | everything | The directory of `auth.yaml`, `config.yaml` and the device keys (default `~/.w17`). |
+| `W17_FETCH_TOKEN` | `deploy` | The deploy-fetch machine account's token the values are read with. |
+| `W17_SECRETS_CODE` | `secrets` reads, `deploy`, `infra recover` | A read code, instead of the prompt. |
+| `W17_AGE_KEY_FILE` | `secrets open` / `exec` (`--key`) | The age identity `--seal-to` sealed for. |
+| `W17_TARGET_<CONN>` | `fixtures apply`, `migrate push-data` | The DSN of connection `<CONN>` (upper case, `-` → `_`). |
+| `W17_PLANNER_FLOOR`, `W17_RELEASED_LOCK` | `migrate check` | The release gate's planner floor and the last release's lock. |
+| `W17_SDK_VERSION` | `codegen` (`--sdk-version`) | The sdk/go version the generated modules are written against, for one run. |
+| `W17_CACHE_CAP` | `stack build` / `stack up --build` | The ceiling of a project's build cache. |
+| `W17_TEST_TRANSPORT` | `test` (`--transport`) | The transports to run. |
+| `W17_TEST_HOST_PORTS` | `test` | `<low>-<high>`: the range the run's host ports are published in. |
+| `W17_TEST_PG_TMPFS` | `test` | Where the run's Postgres keeps its data: `off`, `on`, or a size. |
+| `W17_E2E_SECRETS_<SERVICE>` | `test` | A service's `.secrets` for the run (CI). |
+| `W17_E2E_*` | the generated e2e runner | `W17_E2E_TARGET`, `_MCP`, `_ADMIN`, `_RPC`, `_DOMAIN`, `_TRANSPORT`, `_FORMAT`, `_ENDPOINTS`, `_DPOP_ORIGIN`, `_ADMIN_DPOP_ORIGIN`, `_REQUIRE_ALL`, `_KEEP_GOING`, `_MAX_FAILURES`, `_STRESS`, `_PENTEST*` — the runner's flags as variables. `w17ctl test` / `stress` / `pentest` set them. |
+| `W17_TRACK_GENERATED` | `init`, `codegen` | `1` keeps the generated tree out of `.gitignore` (when the generated diff is what is reviewed). |
+| `W17_PLUGINS_REPO` | `plugin install` | The registry a bare plugin name resolves in. |
+| `TF_STATE_BUCKET` | `deploy` (`--state-bucket`) | The Terraform state bucket of a cloud environment. |
+| `GITHUB_SHA` | `secrets fetch` (`--ref`) | The commit being deployed, recorded with the fetch. |
+
+**Internal — not part of the contract** (may change or go without notice):
+`W17_WANDERING_COMPILER_PATH` (a compiler checkout to generate with, for w17's
+own development), `W17_RECORD_CONSOLE_CALLS` (records the console calls a run
+makes, for the CI role audit), `W17_WORKSPACE` (labels `test` stacks for the
+monorepo's sweeps), and the monorepo's test knobs (`W17_PG_DSN`,
+`W17_EXTRACT_LIVE*`, `W17_REQUIRE_LIVE_MIGRATOR`).
+
+## Deprecated in 0.3, removed in 0.4
+
+Each still works in 0.3 and prints one line (on stderr) naming its replacement.
+
+| Deprecated | Use instead |
+|---|---|
+| `w17ctl ci init\|update\|show\|remove` | `w17ctl target ci init\|update\|show\|remove --workflows` |
+| `env create`, `initiative create`, `db snapshot delete` | `env add`, `initiative add`, `db snapshot remove` |
+| `plugin gen-pb` | `plugin gen` |
+| `init --w17-url`, `W17_URL` | `init --console`, `W17_CONSOLE_ADDR` |
+| `CONSOLE_STORAGE_ADDR` | `W17_CONSOLE_ADDR` |
+| `migrate reset --force`, `migrate squash --force`, `project import-from --force` | `--yes` (`--yes` accepts data loss; `--force` means overwrite) |
+| `stack down --keep-volumes` | `stack down` (keeps the volumes since 0.3; `--volumes` drops them) |
+| `-p` for `--preset` (`stack up`, `stress`) and for `--project` (`migrate list`) | `--preset` / `--project` (or nothing: `--project` defaults to the lock's); `-p` means `--proto` from 0.4 |
+| `target business --env` | `target business --env-var` (`--env` names an environment everywhere else) |
+| `secrets fetch --json` | `secrets fetch --file-format json` (`--format` is the machine-output flag) |
+| `E2E_*` (the e2e runner's variables) | `W17_E2E_*` |
 
 ---
 

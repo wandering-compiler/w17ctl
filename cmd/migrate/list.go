@@ -13,14 +13,20 @@ import (
 // ListCmd backs `w17ctl migrate list` — it queries the
 // console's stored migration history.
 type ListCmd struct {
-	ProjectID  string `name:"project" short:"p" placeholder:"ID" required:"" help:"Project identifier."`
+	ProjectID  string `name:"project" short:"p" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project identifier. Empty = project_id from w17/lock.yaml. (-p is deprecated here: it becomes --proto in 0.4.)"`
 	Connection string `name:"connection" short:"c" placeholder:"NAME" help:"Optional connection-name filter. Empty = every connection's migrations interleaved by stored order."`
 	From       string `name:"from" placeholder:"MIGRATION_ID" help:"Optional pagination cursor. Returned list starts strictly after this ID."`
 	UpTo       string `name:"up-to" placeholder:"MIGRATION_ID" help:"Optional upper bound. Stream stops after emitting this ID."`
-	Console    string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console MigrationRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console    string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console MigrationRegistry. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ListCmd) Run() error {
+	if c.ProjectID == "" {
+		c.ProjectID = core.LockProjectIDBestEffort()
+	}
+	if c.ProjectID == "" {
+		return fmt.Errorf("migrate list: no project id: pass --project, or run inside a project whose lock carries project_id")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

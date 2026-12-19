@@ -8,6 +8,7 @@ import (
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/remote"
+	"github.com/wandering-compiler/w17ctl/internal/stackship"
 )
 
 // RestoreCmd is `w17ctl infra restore` — one database of a healthy server
@@ -28,7 +29,7 @@ type RestoreCmd struct {
 	NoDrain      bool   `name:"no-drain" help:"Keep the services that use the database running during the restore (they fail their queries until it is back) instead of stopping them."`
 	DropPrevious string `name:"drop-previous" placeholder:"TIMESTAMP" help:"Instead: drop the copy an earlier restore kept, <db>_before_restore_<TIMESTAMP>."`
 	LockPath     string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console      string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console      string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 var (
@@ -63,13 +64,13 @@ func (c *RestoreCmd) Run() error {
 	}
 	ssh := env.GetHost().GetSsh()
 	if ssh == "" {
-		return fmt.Errorf("infra restore: environment %q names no server — `w17ctl infra set targets.%s.ssh=root@<server>`", c.Env, env.GetTarget())
+		return fmt.Errorf("infra restore: environment %q names no server — `w17ctl infra set targets.%s.swarm.ssh=root@<server>`", c.Env, env.GetTarget())
 	}
 	target, err := remote.Parse(ssh)
 	if err != nil {
 		return fmt.Errorf("infra restore: %w", err)
 	}
-	script := "/opt/stack/" + c.Env + "/install/restore-db.sh"
+	script := stackship.StackDir(env) + "/install/restore-db.sh"
 	args := " " + c.DB
 	if c.DropPrevious != "" {
 		args += " --drop-previous " + c.DropPrevious

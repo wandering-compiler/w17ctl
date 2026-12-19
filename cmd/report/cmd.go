@@ -93,7 +93,7 @@ type FileCmd struct {
 	Critical      bool   `name:"critical" help:"bug: it blocks you. Triage may set it lower, and then tells you."`
 	NoNotify      bool   `name:"no-notify" help:"Do not mail me about this report — not when it ships, not when triage makes it later."`
 	NoDiagnostics bool   `name:"no-diagnostics" help:"Do not attach this w17ctl's version, the OS and the project's codegen version."`
-	Console       string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
+	Console       string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
 }
 
 // The seams the tests replace.
@@ -321,7 +321,7 @@ func diagnostics() string {
 
 // ListCmd is `w17ctl report list`.
 type ListCmd struct {
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
 }
 
 func (c *ListCmd) Run() error {
@@ -351,7 +351,7 @@ func (c *ListCmd) Run() error {
 // ShowCmd is `w17ctl report show ID`.
 type ShowCmd struct {
 	ID      string `arg:"" name:"id" help:"The report's id (report list)."`
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
 }
 
 func (c *ShowCmd) Run() error {
@@ -383,7 +383,7 @@ func (c *ShowCmd) Run() error {
 // WithdrawCmd is `w17ctl report withdraw ID`.
 type WithdrawCmd struct {
 	ID      string `arg:"" name:"id" help:"The report's id (report list)."`
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
 }
 
 func (c *WithdrawCmd) Run() error {

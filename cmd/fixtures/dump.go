@@ -12,6 +12,7 @@ import (
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/localtarget"
+	"github.com/wandering-compiler/w17ctl/internal/pgtarget"
 	"github.com/wandering-compiler/w17ctl/internal/schema"
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
 )
@@ -34,7 +35,7 @@ type DumpCmd struct {
 	Protos      []string `name:"proto" short:"p" placeholder:"PROTO" help:"Path to a .proto schema. Repeatable; discovered from the project when omitted."`
 	Imports     []string `name:"import" short:"I" placeholder:"DIR" help:"IGNORED — the console compiles."`
 	ProtoDirFlg string   `name:"proto-dir" placeholder:"DIR" help:"Where to discover model protos. Defaults to the lock's proto dir."`
-	Console     string   `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console."`
+	Console     string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console."`
 }
 
 func (c *DumpCmd) Run() error {
@@ -81,7 +82,7 @@ func (c *DumpCmd) Run() error {
 	if err != nil {
 		return err
 	}
-	db, err := pgx.Connect(ctx, dsn)
+	db, err := connectDump(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("fixtures dump: connect %s: %w", c.Connection, err)
 	}
@@ -273,4 +274,10 @@ func (c *DumpCmd) resolveDSN() (string, error) {
 			c.Connection, skip, envVarName(c.Connection))
 	}
 	return dsn, nil
+}
+
+// connectDump opens the dump's connection the way the migration applier
+// does (internal/pgtarget).
+func connectDump(ctx context.Context, dsn string) (*pgx.Conn, error) {
+	return pgtarget.Connect(ctx, dsn)
 }

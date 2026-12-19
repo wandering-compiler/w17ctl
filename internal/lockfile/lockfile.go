@@ -96,6 +96,13 @@ func sweepStaleTemps(dir, base string) {
 // Lock is the subset of w17/lock.yaml the offline deploy path reads. Unknown
 // fields (generated_code, secrets, signature, …) are ignored by the YAML
 // decoder — this struct is intentionally partial.
+//
+// Partial on purpose, and so it does NOT refuse a field it does not know (the
+// 0.3 contract's "written by a newer w17" rule): it reads routing fields and
+// acts on nothing else, and every signed or generating step goes through the
+// console, whose lock.Decode refuses a lock it does not fully understand. Both
+// formats' spellings of what it reads are read (proto_dir in `sources` or in
+// `generated_code`).
 type Lock struct {
 	// Project is the human project name (the proto package prefix source);
 	// ProjectID is the registry key. Both are raw stored strings.
@@ -128,6 +135,15 @@ type Lock struct {
 	// have to retype — `migrate generate` used to demand every --proto by
 	// hand while the answer sat here.
 	GeneratedCode GeneratedCode `yaml:"generated_code"`
+	// Sources is where a lock in the 0.3 format (codegen v0.3+) keeps
+	// proto_dir; a v0.1/v0.2 lock keeps it in generated_code. Load folds it
+	// into GeneratedCode.ProtoDir, so a reader asks one field either way.
+	Sources Sources `yaml:"sources"`
+}
+
+// Sources mirrors the lock's `sources` block (the console's lock format).
+type Sources struct {
+	ProtoDir string `yaml:"proto_dir"`
 }
 
 // GeneratedCode mirrors the lock's generated_code block (the fields read
@@ -276,6 +292,9 @@ func Load(path string) (*Lock, error) {
 	var lk Lock
 	if err := yaml.Unmarshal(data, &lk); err != nil {
 		return nil, fmt.Errorf("lockfile: parse %s: %w", path, err)
+	}
+	if lk.Sources.ProtoDir != "" {
+		lk.GeneratedCode.ProtoDir = lk.Sources.ProtoDir
 	}
 	return &lk, nil
 }

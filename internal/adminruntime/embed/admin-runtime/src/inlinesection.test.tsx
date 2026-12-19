@@ -224,6 +224,43 @@ describe("the inline create form", () => {
   });
 });
 
+// An enum the add form leaves empty is not sent: "" names no value, and the strict
+// gateway refuses an enum string that names none (it used to drop it silently).
+describe("the inline form and an enum field", () => {
+  it("does not send an enum the operator left empty", async () => {
+    vi.mocked(apiGet).mockResolvedValue({ items: [] });
+    vi.mocked(apiPost).mockResolvedValue({});
+    const withEnum = (): AdminSpec =>
+      ({
+        ...spec(),
+        pages: {
+          wallet_entry: {
+            name: "wallet_entry",
+            list: { columns: [{ name: "id" }, { name: "amount" }, { name: "kind" }] },
+            detail: { field_choices: { kind: { choices: [{ value: 1, label: "Credit" }] } } },
+          },
+        },
+      }) as unknown as AdminSpec;
+    render(
+      <MantineProvider>
+        <InlineSection
+          spec={withEnum()}
+          inline={{ ...inline, create_endpoint: "/admin/api/inline/wallet/{id}/entries" }}
+          parentId="7"
+          onSelectChild={onSelectChild}
+        />
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(apiGet).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: /add wallet entry/i }));
+    await userEvent.type(screen.getByLabelText(/amount/i), "250");
+    await userEvent.click(screen.getByRole("button", { name: /^(save|create|add)$/i }));
+
+    await waitFor(() => expect(apiPost).toHaveBeenCalled());
+    expect(vi.mocked(apiPost).mock.calls[0][1]).toEqual({ amount: "250" });
+  });
+});
+
 // A child page with a password column, which is what turns the inline form's "plain
 // TextInput per field" into a secret-handling question. The defect was the same one
 // DetailPage carried and worse: the row's stored hash was seeded into an UNMASKED input

@@ -37,13 +37,21 @@ import (
 //
 // Import is a copy of state. A refused or regretted import leaves the
 // project it came from exactly as it was.
+//
+// # A target locked to CI
+//
+// An import writes the TARGET's history, as a push does, so a target whose
+// migrations only CI may mint (ci_only) takes it from a machine account
+// only; the console refuses a person. The source's ci_only does not matter:
+// it is only read.
 type ImportFromCmd struct {
 	Source     string `name:"from" placeholder:"PROJECT_ID" required:"" help:"Source project to import. Its history comes across verbatim, re-signed for this project; it is left untouched."`
-	TargetID   string `name:"project" placeholder:"ID" help:"Project to import INTO. Empty = read project_id from the lock."`
+	TargetID   string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project to import INTO. Empty = read project_id from the lock."`
 	Initiative string `name:"initiative" placeholder:"ID" help:"Change request the imported range belongs to. Empty = the initiative of the current git branch."`
 	LockPath   string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to this project's lock. Re-pinned after the import so the imported connections have a fetch target — without it 'migrate fetch' skips them silently."`
-	Console    string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
-	Force      bool   `name:"force" short:"f" help:"Acknowledge that this project's schema and migration history are about to gain another project's. Required."`
+	Console    string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"Console gRPC endpoint. Falls back to console_addr in the lock, then the compile-time default."`
+	Yes        bool   `name:"yes" help:"Accept that this project's schema and migration history are about to gain another project's. Required."`
+	Force      bool   `name:"force" short:"f" hidden:"" help:"Deprecated — use --yes (--force means overwrite)."`
 }
 
 func (c *ImportFromCmd) Run() error {
@@ -65,8 +73,12 @@ func (c *ImportFromCmd) Run() error {
 	fmt.Fprintln(core.Stdout, "      • the console refuses if the source's history is not consistent, or if any")
 	fmt.Fprintln(core.Stdout, "        connection / table / message name is claimed by both")
 	fmt.Fprintln(core.Stdout)
-	if !c.Force {
-		return fmt.Errorf("refusing: `project import-from` merges another project's history into this one — pass --force to confirm")
+	if c.Force {
+		core.Deprecated("`project import-from --force`", "--yes (--force means overwrite; --yes accepts data loss)")
+		c.Yes = true
+	}
+	if !c.Yes {
+		return fmt.Errorf("refusing: `project import-from` merges another project's history into this one — pass --yes to confirm")
 	}
 
 	initiative := storageclient.ResolveCurrentInitiative(c.Console, target, c.Initiative)

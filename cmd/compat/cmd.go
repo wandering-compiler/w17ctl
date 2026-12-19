@@ -17,7 +17,7 @@ import (
 // applies the gate (the engine lives behind the API). CI can fail a build on a prod-mode block (non-zero
 // exit).
 type Cmd struct {
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
 
 	Report       ReportCmd       `cmd:"" help:"Diff two snapshots by id (base → head)."`
 	AgainstTrunk AgainstTrunkCmd `cmd:"" name:"against-trunk" help:"Diff the current branch's initiative head against trunk (the review semantic diff)."`
@@ -66,7 +66,7 @@ func classifyAndGate(base, head []byte, mode string) error {
 		return err
 	}
 	if engine.RenderReportPB(resp, mode) {
-		return fmt.Errorf("compat gate: BREAKING change blocked in %s mode", mode)
+		return core.GateFailedf("compat gate: BREAKING change blocked in %s mode", mode)
 	}
 	return nil
 }
@@ -74,7 +74,7 @@ func classifyAndGate(base, head []byte, mode string) error {
 // --- against-trunk ------------------------------------------------
 
 type AgainstTrunkCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name    string `name:"name" placeholder:"NAME" help:"Initiative name. Empty = current git branch (main/master → trunk)."`
 	Mode    string `name:"mode" enum:"dev,prod" default:"dev" help:"Environment mode for the gate decision: dev (breaking warns) | prod (breaking blocks, non-zero exit)."`
 }

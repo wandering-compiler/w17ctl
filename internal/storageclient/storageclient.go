@@ -36,7 +36,7 @@ import (
 // DefaultStorageAddr is the compile-time default console storage endpoint
 // (console-app's gRPC, reached via the dev TLS terminator). A var, not a const,
 // so the build can bake the per-environment value via ldflags -X (like
-// core.DefaultConsoleAddr); overridable at runtime by CONSOLE_STORAGE_ADDR / the
+// core.DefaultConsoleAddr); overridable at runtime by W17_CONSOLE_ADDR (the retired CONSOLE_STORAGE_ADDR still read until 0.4) / the
 // --console flag.
 var DefaultStorageAddr = "localhost:50051"
 

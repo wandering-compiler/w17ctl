@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"sort"
 	"strings"
@@ -37,6 +38,12 @@ type endpointProbe interface {
 	// running normally ("service "gw" is exited with code 137 …"), and is ""
 	// when it is up or nothing can be said.
 	diagnose(name string) string
+	// restarted reports whether docker says the endpoint's container started
+	// again since discovery — a new container id, a new start time or a
+	// higher restart count. known is false when docker could not say (no
+	// baseline was taken, or the container cannot be inspected now): a port
+	// that differs is then reported as a change, never as a restart.
+	restarted(name string) (restarted, known bool)
 }
 
 // endpointResolveEvery is the gap between two re-resolutions of a failing
@@ -64,6 +71,10 @@ type discoveredEndpoint struct {
 	svc           string
 	containerPort int
 	path          string
+	// rpc: a gRPC listener, which the suite is given as grpc://host:port.
+	// resolve must answer in the same form, or a port that did not move
+	// reads as an endpoint that did (grpc://localhost:N → http://localhost:N).
+	rpc bool
 }
 
 // composeProbe is the endpointProbe over a running compose project.
@@ -73,6 +84,93 @@ type composeProbe struct {
 	project   string
 	root      string
 	endpoints map[string]discoveredEndpoint
+	// baseline is each discovered service's container as docker reported it
+	// right after discovery (remember); restarted compares against it.
+	baseline map[string]containerState
+}
+
+// containerState is what docker says about one service's container: which
+// container it is, when it last started, and how often docker restarted it.
+// Any of the three changing is a restart; the host port alone is not
+// evidence of one.
+type containerState struct {
+	ID           string
+	StartedAt    string
+	RestartCount int
+}
+
+// remember records the container behind every discovered endpoint, so a
+// failed run can say whether one restarted rather than infer it from a port.
+// A service docker cannot describe is left out (restarted then says
+// "unknown").
+func (p *composeProbe) remember() {
+	p.baseline = map[string]containerState{}
+	for _, ep := range p.endpoints {
+		if _, done := p.baseline[ep.svc]; done {
+			continue
+		}
+		if st, err := p.containerState(ep.svc); err == nil {
+			p.baseline[ep.svc] = st
+		}
+	}
+}
+
+func (p *composeProbe) restarted(name string) (bool, bool) {
+	ep, ok := p.endpoints[name]
+	if !ok {
+		return false, false
+	}
+	before, ok := p.baseline[ep.svc]
+	if !ok {
+		return false, false
+	}
+	now, err := p.containerState(ep.svc)
+	if err != nil {
+		return false, false
+	}
+	return now != before, true
+}
+
+// containerState asks docker for the service's container: its id from
+// `docker compose ps -a -q`, then its start time and restart count from
+// `docker inspect`. A service with several containers is not described (its
+// replicas would have to be told apart), and neither is one with none.
+func (p *composeProbe) containerState(svc string) (containerState, error) {
+	full := []string{"compose"}
+	for _, f := range p.files {
+		full = append(full, "-f", f)
+	}
+	full = append(full, "-p", p.project, "--project-directory", p.root, "ps", "-a", "-q", svc)
+	out, err := outputCmd(exec.Command("docker", full...))
+	if err != nil {
+		return containerState{}, err
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) != 1 {
+		return containerState{}, fmt.Errorf("service %q has %d containers", svc, len(ids))
+	}
+	out, err = outputCmd(exec.Command("docker", "inspect", "-f", "{{.Id}} {{.State.StartedAt}} {{.RestartCount}}", ids[0]))
+	if err != nil {
+		return containerState{}, err
+	}
+	var st containerState
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%s %s %d", &st.ID, &st.StartedAt, &st.RestartCount); err != nil {
+		return containerState{}, fmt.Errorf("unexpected `docker inspect` output %q: %w", out, err)
+	}
+	return st, nil
+}
+
+// sameListener reports whether two endpoint URLs name the same host and
+// port. The scheme is not compared: an RPC listener is given to the suite as
+// grpc://host:port while other paths spell the same h2c port http://, and
+// two spellings of one port are not a move.
+func sameListener(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || ua.Host == "" || ub.Host == "" {
+		return a == b
+	}
+	return ua.Host == ub.Host && ua.Path == ub.Path
 }
 
 func (p *composeProbe) resolve(name string) (string, error) {
@@ -83,6 +181,9 @@ func (p *composeProbe) resolve(name string) (string, error) {
 	port, _, err := p.c.servicePortOnce(p.files, p.project, p.root, ep.svc, ep.containerPort)
 	if err != nil {
 		return "", err
+	}
+	if ep.rpc {
+		return fmt.Sprintf("%slocalhost:%d", rpcScheme, port), nil
 	}
 	return fmt.Sprintf("http://localhost:%d%s", port, ep.path), nil
 }
@@ -193,10 +294,17 @@ func serviceState(ps []byte, svc string) (state string, known bool) {
 }
 
 // stackChangedDuringRun is what a FAILED suite run appends when the stack
-// under it moved: an endpoint whose port is not the one the suite was given
-// (its container restarted mid-run), or a service that is no longer up. The
-// failures after that point are the stack's, and a list of ✗ alone reads as
-// broken tests. "" when nothing changed — the failures are the tests'.
+// under it moved: an endpoint whose port is not the one the suite was given,
+// or a service that is no longer up. The failures after that point are the
+// stack's, and a list of ✗ alone reads as broken tests. "" when nothing
+// changed — the failures are the tests'.
+//
+// A restart is claimed only when docker reports one (restarted). The port
+// alone is not evidence: the same port under another scheme (grpc:// vs
+// http://) is no change at all, and a port that differs while docker says the
+// container never restarted is reported as what it is, without blaming a
+// restart that did not happen — a false "its container restarted" sent
+// readers of a real test failure to look at the stack instead.
 func stackChangedDuringRun(probe endpointProbe, endpoints map[string]string) string {
 	if probe == nil {
 		return ""
@@ -214,9 +322,18 @@ func stackChangedDuringRun(probe endpointProbe, endpoints map[string]string) str
 			notes = append(notes, fmt.Sprintf("the %s endpoint went away during the run: %s", name, d))
 			continue
 		}
-		if now, err := probe.resolve(name); err == nil && now != endpoints[name] {
-			notes = append(notes, fmt.Sprintf("the %s endpoint moved from %s to %s during the run — its container restarted, "+
+		now, err := probe.resolve(name)
+		if err != nil || sameListener(now, endpoints[name]) {
+			continue
+		}
+		switch restarted, known := probe.restarted(name); {
+		case restarted:
+			notes = append(notes, fmt.Sprintf("the %s endpoint moved from %s to %s during the run — docker reports its container restarted, "+
 				"so the checks that failed after the restart were talking to a port nothing served", name, endpoints[name], now))
+		case known:
+			notes = append(notes, fmt.Sprintf("the %s endpoint is published at %s, not at %s as the suite was given — docker reports no restart of its container", name, now, endpoints[name]))
+		default:
+			notes = append(notes, fmt.Sprintf("the %s endpoint moved from %s to %s during the run (docker could not say whether its container restarted)", name, endpoints[name], now))
 		}
 	}
 	if len(notes) == 0 {

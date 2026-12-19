@@ -25,21 +25,21 @@ import (
 // Read-only commands never create anything (lazy materialization — the
 // initiative is materialized only on the first WRITE: `push`).
 type Cmd struct {
-	Console string `name:"console" placeholder:"HOST:PORT" env:"CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
+	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
 
 	Current     CurrentCmd     `cmd:"" help:"Show the initiative for the current git branch (read-only — never materializes)."`
 	List        ListCmd        `cmd:"" help:"List every initiative in the project."`
 	Show        ShowCmd        `cmd:"" help:"Show one initiative (by --name, or the current branch)."`
 	Materialize MaterializeCmd `cmd:"" help:"Explicitly create (get-or-create) the initiative for a branch."`
 	Push        PushCmd        `cmd:"" help:"Push a snapshot for the current branch — lazily materializes the initiative on first write and advances its head."`
-	Create      CreateCmd      `cmd:"" help:"Manual mode only — create + switch to a new active initiative (a fresh local DB lineage)."`
+	Add         CreateCmd      `cmd:"" aliases:"create" help:"('create' is the deprecated spelling.) Manual mode only — create + switch to a new active initiative (a fresh local DB lineage)."`
 	Activate    ActivateCmd    `cmd:"" help:"Manual mode only — switch the active initiative; subsequent 'stack build' / 'db snapshot' scope to it."`
 }
 
 // --- current ------------------------------------------------------
 
 type CurrentCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 }
 
 func (c *CurrentCmd) Run(parent *Cmd) error {
@@ -76,7 +76,7 @@ func (c *CurrentCmd) Run(parent *Cmd) error {
 // --- list ---------------------------------------------------------
 
 type ListCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 }
 
 func (c *ListCmd) Run(parent *Cmd) error {
@@ -109,7 +109,7 @@ func (c *ListCmd) Run(parent *Cmd) error {
 // --- show ---------------------------------------------------------
 
 type ShowCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name    string `name:"name" placeholder:"NAME" help:"Initiative name. Empty = current git branch (main/master → trunk)."`
 }
 
@@ -142,7 +142,7 @@ func (c *ShowCmd) Run(parent *Cmd) error {
 // --- materialize --------------------------------------------------
 
 type MaterializeCmd struct {
-	Project string `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name    string `name:"name" placeholder:"NAME" help:"Initiative name. Empty = current git branch (main/master → trunk)."`
 	By      string `name:"by" placeholder:"ACTOR" help:"Actor stamp (created_by). Empty = local OS user (v1 self-only)."`
 }
@@ -177,7 +177,7 @@ func (c *MaterializeCmd) Run(parent *Cmd) error {
 // --- push ---------------------------------------------------------
 
 type PushCmd struct {
-	Project         string   `name:"project" placeholder:"ID" help:"Project id. Empty = read from the current project's lock."`
+	Project         string   `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
 	Name            string   `name:"name" placeholder:"NAME" help:"Initiative name. Empty = current git branch (main/master → trunk)."`
 	Protos          []string `name:"proto" short:"p" placeholder:"PROTO" help:"Proto schema file(s) to compile into the snapshot's real IR (enables compat diffs). Repeatable. Empty = store a lock-bytes stand-in."`
 	Imports         []string `name:"import" short:"I" placeholder:"DIR" help:"IGNORED — the console compiles the IR and resolves imports from the uploaded proto tree. Kept so existing scripts do not break; it warns."`

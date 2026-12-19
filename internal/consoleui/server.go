@@ -31,6 +31,10 @@ type Server struct {
 	mux     *http.ServeMux
 	handler http.Handler // guard(mux) — the loopback trust boundary applied to every request
 
+	// key is the session key every request but the health probe carries
+	// (session.go); empty = none required.
+	key string
+
 	// console is the lock-projection RPC endpoint (DescribeLock); empty →
 	// resolved from W17_CONSOLE_ADDR / the compiled default. The UI treats the
 	// lock as opaque bytes and asks the console for its routing projection

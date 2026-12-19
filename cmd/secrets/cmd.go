@@ -1,23 +1,16 @@
-// Package secrets wires `w17ctl secrets <leaf>` — the age-tier
-// ("optional key") production-secrets surface. `init` mints a project
-// age keypair (encrypted when the key is present, plain otherwise);
-// `encrypt` turns a plain `.secrets` into a committable `.secrets.age`;
-// `backend` sets the deploy-boundary materialiser. The runtime
-// resolution chain (sdk/go/service/secret) consumes the result.
+// Package secrets wires `w17ctl secrets <leaf>` — a project's secret and
+// environment values, which the console holds: `set` / `unset` / `list` /
+// `pull` / `fetch` (and `open` / `exec` for a sealed pull), plus `field-key`.
+// The console is the only source of those values since w17 0.3: `init` and
+// `encrypt` (the age path — a key in the lock, a committed `.secrets.age`)
+// are refused naming the console flow, and `backend` is deprecated.
 package secrets
-
-import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
-)
 
 // Cmd is the parent of `w17ctl secrets <leaf>`.
 type Cmd struct {
-	Init    InitCmd    `cmd:"" help:"Mint a project age keypair: writes the private key to a gitignored key file, records the public recipient in the lock (re-signs), and gitignores the key dir. Idempotent-ish — refuses to clobber an existing key without --force."`
-	Encrypt EncryptCmd `cmd:"" help:"Encrypt a plain secrets file into a committable <file>.age for the lock's age recipient(s) (round-trips with the age CLI + the runtime resolver)."`
-	Backend BackendCmd `cmd:"" help:"Set the deploy-boundary materialiser the generated deploy artefacts target: plain (in-process / env_file) | eso (ExternalSecret) | vault | cloud-csi. Re-signs the lock."`
+	Init    InitCmd    `cmd:"" hidden:"" help:"Retired in w17 0.3: the age path is gone — secret values come only from the console (secrets set; the deploy's secrets fetch)."`
+	Encrypt EncryptCmd `cmd:"" hidden:"" help:"Retired in w17 0.3: the age path is gone — secret values come only from the console (secrets set; the deploy's secrets fetch)."`
+	Backend BackendCmd `cmd:"" help:"Deprecated (removed in v0.4): set the deploy-boundary materialiser — plain (the default) | eso | vault | cloud-csi. The parked eso / vault / cloud-csi work only on codegen v0.1/v0.2; a v0.3 lock has no backend (plain). Re-signs the lock."`
 
 	// An environment's values, held by the console — the only place they live.
 	Set   SetCmd   `cmd:"" help:"Write values of an environment to the console: --env E SERVICE KEY…, each asked for without echo (or dotenv lines on stdin), or --dir DIR for every DIR/<service>.env in one write. Every form merges: the keys written are set, every other key of the environment stays as it was (remove one with secrets unset). Sealed here to a write grant (a code from the project's page, five minutes, one command); read them back with secrets pull."`
@@ -32,36 +25,10 @@ type Cmd struct {
 }
 
 // secretsBackends are the materialisers the lock's secrets.backend may
-// name. "plain" (the default) covers the in-process age tier + the
-// existing env_file/secretKeyRef wiring; the rest are deploy-boundary
+// name. "plain" (the default) covers the env_file/secretKeyRef wiring the
+// deploy's fetched values feed; the rest are deploy-boundary
 // materialisers that emit a documented manifest stub — see
 // production-secrets.md.
 var secretsBackends = map[string]bool{
 	"plain": true, "eso": true, "vault": true, "cloud-csi": true,
-}
-
-// ensureGitignore appends `pattern` to <root>/.gitignore (creating the
-// file if absent) when the pattern isn't already present, prefixed by a
-// `# <comment>` line. A no-op when the pattern is already ignored.
-func ensureGitignore(root, pattern, comment string) error {
-	path := filepath.Join(root, ".gitignore")
-	existing, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	for _, line := range strings.Split(string(existing), "\n") {
-		if strings.TrimSpace(line) == pattern {
-			return nil // already ignored
-		}
-	}
-	var b strings.Builder
-	b.Write(existing)
-	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
-		b.WriteByte('\n')
-	}
-	if len(existing) > 0 {
-		b.WriteByte('\n')
-	}
-	fmt.Fprintf(&b, "# %s\n%s\n", comment, pattern)
-	return os.WriteFile(path, []byte(b.String()), 0o644)
 }

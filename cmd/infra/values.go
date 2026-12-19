@@ -17,7 +17,7 @@ import (
 
 type fileFlags struct {
 	LockPath string `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file (w17/infra.yaml sits beside it)."`
-	Console  string `name:"console" placeholder:"HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	Console  string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func editValues(op string, f fileFlags, set []*codegenpb.InfraValue, unset []string) error {
@@ -42,7 +42,7 @@ func envPath(env, path string) string {
 
 // SetCmd is `w17ctl infra set`.
 type SetCmd struct {
-	Values []string `arg:"" name:"path=value" sep:"none" help:"A dotted path and a YAML value: workloads.web.port=3000, environments.prod.limits.PG_WORK_MEM=16MB, 'workloads.web.command=[serve, --port, \"3000\"]'."`
+	Values []string `arg:"" name:"path=value" sep:"none" help:"A dotted path and a YAML value: workloads.web.port=3000, environments.prod.swarm.limits.PG_WORK_MEM=16MB, 'workloads.web.command=[serve, --port, \"3000\"]'."`
 	Env    string   `name:"env" help:"Prefix every path with environments.<env>."`
 	fileFlags
 }
@@ -148,28 +148,37 @@ type TargetCmd struct {
 // TargetAddCmd is `w17ctl infra target add`.
 type TargetAddCmd struct {
 	Name          string   `arg:"" help:"The target's name (lower-case letters, digits, dashes)."`
-	Kind          string   `name:"kind" required:"" help:"swarm | aws-ecs | gcp-cloudrun."`
+	Kind          string   `name:"kind" required:"" help:"swarm | aws-ecs | gcp-cloudrun | azure-containerapps."`
 	SSH           string   `name:"ssh" help:"swarm: user@host[:port]."`
 	InstallDocker string   `name:"install-docker" help:"swarm: yes | no (default yes)."`
 	Firewall      string   `name:"manage-firewall" help:"swarm: yes | no (default yes)."`
 	SSHNoPassword string   `name:"ssh-no-password" help:"swarm: yes | no (default yes)."`
-	Region        string   `name:"region" help:"aws-ecs / gcp-cloudrun: the region."`
-	Account       string   `name:"account" help:"aws-ecs: the account id; gcp-cloudrun: the project id."`
+	Region        string   `name:"region" help:"aws-ecs / gcp-cloudrun / azure-containerapps: the region (azure: one word, e.g. westeurope)."`
+	Account       string   `name:"account" help:"aws-ecs: the account id; gcp-cloudrun: the project id; azure-containerapps: the subscription id."`
 	Env           []string `name:"env" help:"Point these environments at it (repeatable)."`
 	fileFlags
 }
 
 func (c *TargetAddCmd) Run() error {
-	var m mapping
+	// The 0.3 form (contract review B7): the kind's own settings under
+	// swarm: / cloud:. The console writes it back the 0.2 way for a project
+	// whose codegen version reads only that.
+	var m, sw, cl mapping
 	m.str("kind", c.Kind)
-	m.str("ssh", c.SSH)
+	sw.str("ssh", c.SSH)
 	for _, f := range []struct{ key, v string }{{"install_docker", c.InstallDocker}, {"manage_firewall", c.Firewall}, {"ssh_no_password", c.SSHNoPassword}} {
-		if err := m.yesNo(f.key, f.v); err != nil {
+		if err := sw.yesNo(f.key, f.v); err != nil {
 			return fmt.Errorf("infra target add: %w", err)
 		}
 	}
-	m.str("region", c.Region)
-	m.str("account", c.Account)
+	cl.str("region", c.Region)
+	cl.str("account", c.Account)
+	if len(sw) > 0 {
+		m.raw("swarm", sw.String())
+	}
+	if len(cl) > 0 {
+		m.raw("cloud", cl.String())
+	}
 	set := []*codegenpb.InfraValue{{Path: "targets." + c.Name, Value: m.String()}}
 	for _, e := range c.Env {
 		set = append(set, &codegenpb.InfraValue{Path: "environments." + e + ".target", Value: strconv.Quote(c.Name)})
@@ -250,10 +259,8 @@ func (c *WorkloadAddCmd) Run() error {
 	}
 	if len(c.RouteHost) > 0 || c.PathPrefix != "" || len(c.RedirectFrom) > 0 {
 		var r mapping
-		// One host keeps the one-host form, `host:`; more are `hosts:`.
-		if len(c.RouteHost) == 1 {
-			r.str("host", c.RouteHost[0])
-		} else if len(c.RouteHost) > 1 {
+		// Every host in hosts, one or more (contract review B9).
+		if len(c.RouteHost) > 0 {
 			r.raw("hosts", list(c.RouteHost))
 		}
 		r.str("path_prefix", c.PathPrefix)

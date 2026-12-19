@@ -227,15 +227,15 @@ func endpointEntries(surfaces []resolvedSurface, at map[string]string) (entries 
 	return entries, urls
 }
 
-// endpointsEnvVar is the E2E_ENDPOINTS the suite runs with: the stack's
-// entries, then the caller's own, which the runner reads last and so win.
-// Empty when there is nothing to add.
-func endpointsEnvVar(entries []string) string {
-	if own := strings.TrimSpace(os.Getenv(endpointsEnv)); own != "" {
+// endpointsEnvVar is the W17_E2E_ENDPOINTS (and the old E2E_ENDPOINTS) the
+// suite runs with: the stack's entries, then the caller's own, which the
+// runner reads last and so win. Nil when there is nothing to add.
+func endpointsEnvVar(entries []string) []string {
+	if own := strings.TrimSpace(e2eGetenv(endpointsEnv)); own != "" {
 		entries = append(entries, own)
 	}
 	if len(entries) == 0 {
-		return ""
+		return nil
 	}
-	return endpointsEnv + "=" + strings.Join(entries, ",")
+	return e2eVar(endpointsEnv, strings.Join(entries, ","))
 }

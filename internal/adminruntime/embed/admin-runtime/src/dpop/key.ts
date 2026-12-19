@@ -1,6 +1,13 @@
-// The device key: an ECDSA P-256 pair held by WebCrypto.
+// The device key: an Ed25519 pair (or, where WebCrypto has no Ed25519, an
+// ECDSA P-256 pair) held by WebCrypto.
 
 import { jwkThumbprint, publicJwk, type PublicJwk } from "./jwk";
+
+/**
+ * The JWS algorithm a device key signs with: EdDSA for an Ed25519 key, ES256
+ * for an ECDSA P-256 key. The server accepts both.
+ */
+export type DpopAlg = "EdDSA" | "ES256";
 
 /** A device key ready to sign proofs. */
 export interface DpopKey {
@@ -10,34 +17,67 @@ export interface DpopKey {
   readonly jwk: PublicJwk;
   /** The RFC 7638 thumbprint of {@link jwk}: the device id. */
   readonly thumbprint: string;
+  /** The algorithm the key signs with, given by the key itself. */
+  readonly alg: DpopAlg;
 }
 
+const ED25519: Algorithm = { name: "Ed25519" };
 const P256: EcKeyGenParams = { name: "ECDSA", namedCurve: "P-256" };
 
 /**
- * Generates a P-256 device key pair. The private key is non-extractable: no
- * script, this one included, can read it back out of WebCrypto. `extractable`
- * is for a {@link KeyStore} that must write the key to a file (a server, a
- * CLI, a test) and is never the browser default.
+ * Generates a device key pair: Ed25519 (EdDSA) where WebCrypto has it, else
+ * ECDSA P-256 (ES256) — a browser without Ed25519 throws from generateKey,
+ * and gets the key every browser could make before. Both are the same
+ * strength; Ed25519 signs deterministically and costs the server less to
+ * verify. `alg` forces one of them (no fallback then).
+ *
+ * The private key is non-extractable: no script, this one included, can read
+ * it back out of WebCrypto. `extractable` is for a {@link KeyStore} that must
+ * write the key to a file (a server, a CLI, a test) and is never the browser
+ * default.
  */
-export async function generateKeyPair(extractable = false): Promise<CryptoKeyPair> {
+export async function generateKeyPair(extractable = false, alg?: DpopAlg): Promise<CryptoKeyPair> {
+  if (alg !== "ES256") {
+    try {
+      return (await crypto.subtle.generateKey(ED25519, extractable, [
+        "sign",
+        "verify",
+      ])) as CryptoKeyPair;
+    } catch (err) {
+      if (alg === "EdDSA") throw err;
+      // No Ed25519 in this WebCrypto: fall back to P-256.
+    }
+  }
   return crypto.subtle.generateKey(P256, extractable, ["sign", "verify"]);
 }
 
-/** Wraps a pair as a {@link DpopKey}: checks it is P-256 and computes the JWK and thumbprint. */
+/** The algorithm a WebCrypto key signs with as a device key, or undefined for any other key. */
+export function keyAlg(key: CryptoKey): DpopAlg | undefined {
+  const a = key.algorithm as KeyAlgorithm & { namedCurve?: string };
+  if (a.name === "Ed25519") return "EdDSA";
+  if (a.name === "ECDSA" && a.namedCurve === "P-256") return "ES256";
+  return undefined;
+}
+
+/**
+ * Wraps a pair as a {@link DpopKey}: checks it is an Ed25519 or a P-256 pair
+ * (both halves the same) and computes the JWK and thumbprint. A stored pair
+ * keeps the algorithm it was made with: the session is bound to its
+ * thumbprint.
+ */
 export async function dpopKey(keyPair: CryptoKeyPair): Promise<DpopKey> {
   const priv = keyPair.privateKey;
-  const alg = priv.algorithm as EcKeyAlgorithm;
-  if (
-    priv.type !== "private" ||
-    alg.name !== "ECDSA" ||
-    alg.namedCurve !== "P-256" ||
-    !priv.usages.includes("sign")
-  ) {
-    throw new Error("dpop: device key must be an ECDSA P-256 private key usable for sign");
+  const alg = keyAlg(priv);
+  if (priv.type !== "private" || !alg || !priv.usages.includes("sign")) {
+    throw new Error(
+      "dpop: device key must be an Ed25519 or ECDSA P-256 private key usable for sign",
+    );
   }
   const jwk = await publicJwk(keyPair.publicKey);
-  return { keyPair, jwk, thumbprint: await jwkThumbprint({ ...jwk }) };
+  if (keyAlg(keyPair.publicKey) !== alg) {
+    throw new Error("dpop: device key pair mixes two algorithms");
+  }
+  return { keyPair, jwk, thumbprint: await jwkThumbprint({ ...jwk }), alg };
 }
 
 /**
@@ -75,7 +115,7 @@ export interface KeyStore {
   clearIf?(thumbprint: string): Promise<boolean | undefined>;
 }
 
-/** The key a stored pair is, or undefined when it is not a usable P-256 pair. */
+/** The key a stored pair is, or undefined when it is not a usable Ed25519 or P-256 pair. */
 async function usableKey(pair: CryptoKeyPair | undefined): Promise<DpopKey | undefined> {
   if (!pair) return undefined;
   try {
@@ -100,9 +140,10 @@ export async function loadOrCreateKey(store: KeyStore): Promise<DpopKey> {
   const stored = await store.load();
   const found = await usableKey(stored);
   if (found) return found;
-  // A stored record that is not a usable P-256 pair (another library's, a
-  // damaged one) counts as absent and is replaced: refusing it would fail
-  // every request for good.
+  // A stored record that is not a usable Ed25519 or P-256 pair (another
+  // library's, a damaged one) counts as absent and is replaced: refusing it
+  // would fail every request for good. A usable pair is used as it is,
+  // whichever of the two it is.
   const pair = await generateKeyPair(store.needsExtractableKey === true);
   if (store.saveIfAbsent && !stored) {
     const held = await usableKey(await store.saveIfAbsent(pair));

@@ -231,7 +231,7 @@ func Run(out io.Writer, console string, allowStalePins bool) error {
 		// is a `plugin update`, which the detail already names — the headline
 		// used to send people at the wrong one first.
 		if names, only := PluginTreeDrift(errs); only {
-			return fmt.Errorf("verify: %s — the committed plugin tree is not the one the lock pins, "+
+			return core.GateFailedf("verify: %s — the committed plugin tree is not the one the lock pins, "+
 				"so this is not lock drift and `codegen` will not repair it. "+
 				"Restore the tree with `w17ctl plugin update` (each line below names its own version), "+
 				"or publish the change as a release and pin that: %w",
@@ -240,14 +240,14 @@ func Run(out io.Writer, console string, allowStalePins bool) error {
 		// A stale vendored admin runtime is not lock drift either: codegen
 		// repairs it, and there is nothing to commit afterwards.
 		if adminRuntimeOnly(errs) {
-			return fmt.Errorf("verify: the vendored admin runtime is not the one this w17ctl ships — "+
+			return core.GateFailedf("verify: the vendored admin runtime is not the one this w17ctl ships — "+
 				"run `w17ctl codegen` to re-vendor it (gitignored output, nothing to commit): %w", errors.Join(errs...))
 		}
 		// A client that does not verify was edited (or copied, or signed
 		// elsewhere). codegen does not write clients, so its advice would
 		// not repair this one either.
 		if names, only := egress.DriftOnly(errs); only {
-			return fmt.Errorf("verify: client(s) %s do not verify — %s: %w",
+			return core.GateFailedf("verify: client(s) %s do not verify — %s: %w",
 				strings.Join(names, ", "), egress.Advice, errors.Join(errs...))
 		}
 		// Mixed with other drift, the clients still need their own advice:
@@ -260,7 +260,14 @@ func Run(out io.Writer, console string, allowStalePins bool) error {
 				break
 			}
 		}
-		return fmt.Errorf("verify: drift detected — re-run `w17ctl codegen` and commit the locks%s: %w", clientNote, errors.Join(errs...))
+		err := fmt.Errorf("verify: drift detected — re-run `w17ctl codegen` and commit the locks%s: %w", clientNote, errors.Join(errs...))
+		if !anyFinding(errs) {
+			// Every check failed to RUN (each error is the console's
+			// transport/status answer, none a verdict): operational, not a
+			// failed gate.
+			return err
+		}
+		return core.GateFailed(err)
 	}
 	// The rendered seeds are derived from the fixtures just as the locks are
 	// from the proto, and they drift the same silent way: codegen rewrites
@@ -293,7 +300,7 @@ func Run(out io.Writer, console string, allowStalePins bool) error {
 		return fmt.Errorf("verify: rendered fixtures: %w", err)
 	}
 	if len(stale) > 0 {
-		return fmt.Errorf("verify: the rendered fixture seeds under w17/fixtures no longer match the fixtures or the schema they were rendered from:\n%s",
+		return core.GateFailedf("verify: the rendered fixture seeds under w17/fixtures no longer match the fixtures or the schema they were rendered from:\n%s",
 			migrate.FormatStaleRenders(stale))
 	}
 	if live != nil {
@@ -302,13 +309,29 @@ func Run(out io.Writer, console string, allowStalePins bool) error {
 			return fmt.Errorf("verify: rendered fixtures: %w", err)
 		}
 		if !ok || !migrate.SameCurrentSchema(committed, live) {
-			return fmt.Errorf("verify: drift detected — w17/fixtures/%s is not what codegen writes for this proto; "+
+			return core.GateFailedf("verify: drift detected — w17/fixtures/%s is not what codegen writes for this proto; "+
 				"re-run `w17ctl codegen` and commit it (the binary's `fixtures apply` compares the seeds against it, and has no console to ask)",
 				migrate.CurrentSchemaName)
 		}
 	}
 	fmt.Fprintf(out, "verify: ok (%d lock(s) in sync with proto)\n", checked)
 	return nil
+}
+
+// anyFinding reports whether at least one error is a verdict (drift found)
+// rather than a failure to ask: a gRPC status error is the console not
+// answering the question; anything else is an answer.
+func anyFinding(errs []error) bool {
+	for _, e := range errs {
+		if _, ok := status.FromError(errors.Unwrap(e)); ok && errors.Unwrap(e) != nil {
+			continue
+		}
+		if _, ok := status.FromError(e); ok {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // permissionDenials names the permissions the console refused, across every
@@ -396,10 +419,10 @@ type stalePinBundle struct {
 // of go.mod and compares them with versions the console supplied.
 func stalePinBundles(root, servicesDir string, floor *codegenpb.DepVersions) ([]stalePinBundle, int) {
 	want := map[string]string{
-		"google.golang.org/grpc":       floor.GetGrpc(),
-		"google.golang.org/protobuf":   floor.GetProtobuf(),
-		"github.com/nats-io/nats.go":   floor.GetNatsGo(),
-		"github.com/redis/go-redis/v9": floor.GetGoRedis(),
+		"google.golang.org/grpc":     floor.GetGrpc(),
+		"google.golang.org/protobuf": floor.GetProtobuf(),
+		"github.com/nats-io/nats.go": floor.GetNatsGo(),
+		"github.com/redis/rueidis":   floor.GetRueidis(),
 	}
 	dir := filepath.Join(root, filepath.FromSlash(servicesDir))
 	entries, err := os.ReadDir(dir)

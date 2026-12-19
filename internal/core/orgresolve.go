@@ -360,3 +360,32 @@ func orgSlugs(orgs []AuthOrg) []string {
 	sort.Strings(out)
 	return out
 }
+
+// AnyOrgSlug is an organization the account at addr belongs to, for a read that
+// is the same in every organization but is granted only inside one (w17's
+// public roadmap). The membership cached at login first, the console's list
+// otherwise; "" when the account holds none or the list cannot be read, and
+// the call then earns its own refusal.
+//
+// Only for such reads. A call whose answer depends on the organization takes
+// orgSlugForRequest's answer, which is the lock's or the one the developer
+// chose, never an arbitrary one.
+func AnyOrgSlug(addr string) string {
+	if inst := instanceFor(addr); inst != nil {
+		for _, o := range inst.Orgs {
+			if o != nil && o.Slug != "" {
+				return o.Slug
+			}
+		}
+	}
+	token := AuthTokenFn(addr)
+	if token == "" {
+		return ""
+	}
+	for _, o := range listOrgsOnce(addr, token, "").orgs {
+		if o.Slug != "" {
+			return o.Slug
+		}
+	}
+	return ""
+}
