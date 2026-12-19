@@ -452,6 +452,13 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	// run, and again after one that finished: the run rewrites some of its own
 	// inputs (the signed lock, the go.mod pins, the merged catalogs, the e2e
 	// skeletons), and the next run compares against what it will read then.
+	// The w17ctl version the generated pipelines install (ciPinVersion: a
+	// prerelease on a released line keeps the pipelines' pin). Decided once:
+	// gather runs again after the run.
+	ciPin, ciNote := ciPinVersion(root, view.GetCodegenVersion(), core.Version)
+	if ciNote != "" {
+		fmt.Fprintln(core.Stdout, ciNote)
+	}
 	gather := func() (*runInputs, error) {
 		lockYaml, err := os.ReadFile(filepath.Join(root, "w17", "lock.yaml"))
 		if err != nil {
@@ -526,7 +533,9 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 			// pins "the version the developer ran" can only be built from here.
 			// Empty on a local build, and the render treats that as a real
 			// answer rather than inventing a number.
-			W17CtlVersion: core.Version,
+			// A prerelease on a released line asks for the version the
+			// pipelines already pin (ciPinVersion).
+			W17CtlVersion: ciPin,
 			Infra:         infraYAML,
 			// The project's Dockerfiles: the infra render builds a
 			// hand-written business tier only from one that exists, and
