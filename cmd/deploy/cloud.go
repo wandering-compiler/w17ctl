@@ -149,6 +149,7 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 	if err := run(nil, core.Stdout, root, "docker", args...); err != nil {
 		return fmt.Errorf("deploy: deploy.sh: %w", err)
 	}
+	c.record(sha)
 	fmt.Fprint(core.Stdout, c.deployed(tag, kind))
 	fmt.Fprint(core.Stdout, warning)
 	return nil

@@ -407,6 +407,13 @@ func (c *Config) Run() (err error) {
 		// knew the RPC surface still starts.
 		c.suiteEnv = append(c.suiteEnv, e2eVar("E2E_RPC", rpcAddress(rpc))...)
 	}
+	// The CLI scenarios run the bundle's binary in a one-off container of
+	// this run's stack (cli.go).
+	cliEnv := cliConfig(runnerDir, files, project, root)
+	if err = requireCLI(c.Transport, cliEnv); err != nil {
+		return err
+	}
+	c.suiteEnv = append(c.suiteEnv, cliEnv...)
 	err = c.runSuite(bin, target, mcp, admin)
 	if err != nil {
 		// A suite that failed because the stack moved under it must say so:

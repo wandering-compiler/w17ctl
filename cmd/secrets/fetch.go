@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -648,8 +649,11 @@ func storeFallbackWarning(env, svc string, u storeUse, old string, noted bool) s
 
 // splitStores refuses a store whose services hold different values for its
 // variable: a store is one physical place, so a split is two places one name
-// stands for. Byte-identical values pass. It names the store and the services,
-// grouped by the value they hold — never a value.
+// stands for. Values that name the same place pass — byte for byte once their
+// credentials are taken out (storePlace), so one service may hold a narrower
+// credential than another (the file GC's job one that can only delete). It
+// names the store and the services, grouped by the place they hold — never a
+// value.
 func splitStores(env string, stores serviceStores, values map[string]map[string]string) []string {
 	svcs, keys := stores.openers()
 	var problems []string
@@ -661,6 +665,7 @@ func splitStores(env string, stores serviceStores, values map[string]map[string]
 			if !ok {
 				continue // not set: reported as missing
 			}
+			v = storePlace(v)
 			if _, seen := groups[v]; !seen {
 				order = append(order, v)
 			}
@@ -676,6 +681,29 @@ func splitStores(env string, stores serviceStores, values map[string]map[string]
 		problems = append(problems, fmt.Sprintf("store %s: its services hold different values for %s (%s) — one store is one place, every service that opens it needs the identical value: set it once for all of them (`w17ctl secrets set --env %s --store %s`)", name, keys[name], strings.Join(parts, " | "), env, name))
 	}
 	return problems
+}
+
+// storeCredentialParams are the query parameters of a store's URL that carry
+// a credential rather than name the place (azblob's key, sas and client_id).
+var storeCredentialParams = []string{"key", "sas", "client_id"}
+
+// storePlace is a store's value without its credentials: the user part of the
+// URL (an S3 key pair, a Redis password) and storeCredentialParams. A value
+// that does not parse as a URL with a scheme is compared whole.
+func storePlace(v string) string {
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme == "" || u.Scheme == "file" {
+		return v
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		q := u.Query()
+		for _, k := range storeCredentialParams {
+			q.Del(k)
+		}
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
 }
 
 // withPageCacheWarnings adds to out a warning per gateway that renders a

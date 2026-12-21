@@ -178,10 +178,11 @@ func storeFanOut(stores serviceStores, name, value string, plain bool) ([]envVal
 }
 
 // storeKeyWarnings: a store's variable written for some of the services that
-// open the store, or with different values among them. Every service of a
-// store must carry the identical value, and what the others hold on the
+// open the store, or naming different places among them. Every service of a
+// store must name the same place (the credentials in it may differ, so a
+// job's may be narrower — splitStores), and what the others hold on the
 // console is not readable here without a read code — so a write that does not
-// itself set every one of them, all equal, is told to use --store.
+// itself set every one of them, all in one place, is told to use --store.
 func storeKeyWarnings(env string, stores serviceStores, values []envValue) []string {
 	svcs, keys := stores.openers()
 	byKey := map[string]string{}
@@ -214,16 +215,16 @@ func storeKeyWarnings(env string, stores serviceStores, values []envValue) []str
 		distinct := map[string]bool{}
 		for _, svc := range svcs[name] {
 			if v, ok := written[name][svc]; ok {
-				distinct[v] = true
+				distinct[storePlace(v)] = true
 			} else {
 				others = append(others, svc)
 			}
 		}
 		switch {
 		case len(distinct) > 1:
-			out = append(out, fmt.Sprintf("%s is store %s's variable, and this write gives its services different values — one store is one place: set it once for all of them with `w17ctl secrets set --env %s --store %s`", keys[name], name, env, name))
+			out = append(out, fmt.Sprintf("%s is store %s's variable, and this write gives its services different places — one store is one place: set it once for all of them with `w17ctl secrets set --env %s --store %s`", keys[name], name, env, name))
 		case len(others) > 0:
-			out = append(out, fmt.Sprintf("%s is store %s's variable, which %s also open(s) — each must carry the identical value, or the deploy refuses the split store: set it for all of them with `w17ctl secrets set --env %s --store %s`", keys[name], name, strings.Join(others, ", "), env, name))
+			out = append(out, fmt.Sprintf("%s is store %s's variable, which %s also open(s) — each must name the same place (only the credentials in it may differ), or the deploy refuses the split store: set it for all of them with `w17ctl secrets set --env %s --store %s`", keys[name], name, strings.Join(others, ", "), env, name))
 		}
 	}
 	return out

@@ -77,7 +77,8 @@ func rawRequestMetadataUses(name string, src []byte) []string {
 // checkHandWrittenRequestMetadata refuses hand-written Go of the module at
 // <root>/<genDir> (tests, the generated tree, vendor/, testdata/ and dot
 // directories excluded — the files readGenGoFiles projects) that reads or
-// writes request metadata through grpc-go's metadata API. The files are
+// writes request metadata through grpc-go's metadata API, on a project whose
+// SDK keeps request metadata typed (typedRequestMetadata). The files are
 // read here and never leave this machine.
 func checkHandWrittenRequestMetadata(root, genDir, codegenVersion string) error {
 	if !typedRequestMetadata(codegenVersion) {

@@ -375,6 +375,29 @@ message Note {
   // Auto-stamped creation timestamp. The storage tier writes
   // it on INSERT; immutable:true refuses any UPDATE attempt.
   google.protobuf.Timestamp created_at = 5 [(w17.field) = { default_auto: NOW, immutable: true }];
+
+  // Security contracts — declare them where they are true; the generated
+  // code enforces them and w17ctl pentest probes them. Left commented
+  // here, because each changes what callers must send.
+  //
+  // Optimistic concurrency: add version_column to the table option
+  // above — option (w17.db.table) = { name: "notes", version_column: "version" };
+  // — and the column below. Every update bumps it; an update or delete by
+  // id must then carry the caller's version (a field "version" on its
+  // request) and a stale one is refused with ABORTED / VERSION_CONFLICT.
+  //
+  //   int64 version = 6;
+  //
+  // A URL the SERVER fetches (a webhook, a feed): validation refuses other
+  // schemes, credentials and internal addresses in every spelling; fetch
+  // it through an egress client with per_call_destination.
+  //
+  //   string webhook = 7 [(w17.field) = { type: URL, fetched_url: true }];
+  //
+  // A URL the server REDIRECTS a browser to (after sign-in, after a
+  // payment): only a path on this site, or a host on W17_REDIRECT_HOSTS.
+  //
+  //   string return_to = 8 [(w17.field) = { type: URL, redirect_target: true }];
 }
 `
 
@@ -739,6 +762,11 @@ import "domains/{{.Domain}}/{{.Groups}}{{.Module}}/types/models.proto";
 // This stub exposes one search endpoint that fans out across
 // queries (and would call validators / rate limiters / audit
 // log mutations in a real implementation).
+//
+// Work nobody requests — expire trials, send reminders — is a
+// method here too, run on a timer: give it a CLI command with a
+// schedule (` + "`w17ctl template cli`" + `), and every deployment
+// runs it once per tick, as the scheduled-run principal.
 message SearchNotesReq  { string q = 1; }
 message SearchNotesResp { repeated Note notes = 1; }
 
@@ -867,6 +895,29 @@ import "w17/cli.proto";
 //       // Add option (w17.rpc) = true to also ship it in the standalone -ctl.
 //       option (w17.db.method) = { ops: { name: "main", dql: "..." } };
 //     }
+//
+// A command can also run on a SCHEDULE in every deployed environment —
+// a sweep, a reminder run, offers that expire (a business method, a
+// query or a mutation alike):
+//
+//     rpc ArchiveStale(ArchiveStaleReq) returns (ArchiveStaleResp) {
+//       option (w17.cli) = {
+//         command:  "note archive-stale"
+//         schedule: {
+//           cron:     "0 3 * * *"         // minute hour day-of-month month day-of-week
+//           timezone: "Europe/Prague"     // default UTC
+//           timeout:  "30m"               // at most the time between two ticks
+//           args:     ["--limit", "500"]  // its flags; no positional arguments
+//           // once: true                 // once for the environment, not per organization
+//         }
+//       };
+//     }
+//
+// The target's scheduler starts it once per tick (never once per
+// replica); with organizations it runs once per organization, in that
+// organization's range. Each call carries the scheduled-run principal
+// (principal.Scheduled: no user). A missed tick is skipped, so find due
+// work by its time (WHERE archive_at < now()), not "since the last run".
 //
 // File is a SENTINEL — options only, no messages.
 option (w17.cli_api) = {

@@ -21,21 +21,24 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/mod/semver"
 	"golang.org/x/term"
 
 	"github.com/wandering-compiler/w17ctl/internal/core"
 	"github.com/wandering-compiler/w17ctl/internal/remote"
 	"github.com/wandering-compiler/w17ctl/internal/stackship"
+	"github.com/wandering-compiler/w17ctl/internal/storageclient"
 	codegenpb "github.com/wandering-compiler/sdk/go/pb/w17compiler"
 )
 
 // Cmd is `w17ctl deploy`.
 type Cmd struct {
-	Env         string   `name:"env" required:"" help:"The environment to deploy (deploy/<env>/)."`
+	Env         string   `name:"env" required:"" help:"The environment to deploy (deploy/<env>/). Only from its deploy_branch (w17ctl infra show): another branch is refused."`
 	From        string   `name:"from" placeholder:"ENV" help:"swarm, 0.3: promote — run the environment's deploy workflow on the images ENV runs (its last recorded release), nothing built. Needs the GitHub CLI (gh), signed in to the repository."`
 	Expect      string   `name:"expect" placeholder:"FINGERPRINT" help:"swarm: deploy only if the server still holds the state w17ctl infra plan printed (its fingerprint) — refuses when someone deployed in between."`
 	StateBucket string   `name:"state-bucket" env:"TF_STATE_BUCKET" help:"aws-ecs / gcp-cloudrun: the Terraform state bucket; azure-containerapps: <storage account>/<container> (deploy/<env>/terraform/bootstrap created it, its output state)."`
 	WithTests   bool     `name:"with-tests" help:"Run the e2e suite (w17ctl test) first; a red suite stops the deploy."`
+	AllowBreak  bool     `name:"allow-breaking" help:"The compat gate: deploy a change that breaks what a dev environment runs anyway (never into prod). Before the project's first prod release nothing is checked."`
 	AllowDirty  bool     `name:"allow-dirty" help:"Deploy a tree with uncommitted changes (the images are then tagged as dirty)."`
 	BuildFlags  []string `name:"build-flag" placeholder:"FLAG" help:"Passed to every docker build, e.g. --build-flag=--build-arg=X=1. Repeatable."`
 	LockPath    string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
@@ -46,6 +49,8 @@ type Cmd struct {
 
 	// stackDir is the environment's directory on its servers (stackship.StackDir).
 	stackDir string
+	// w17 runs another w17ctl command, as the deploy's steps do.
+	w17 func(args ...string) error
 }
 
 const warning = `
@@ -120,6 +125,9 @@ func (c *Cmd) Run() error {
 	default:
 		return fmt.Errorf("deploy: environment %s has no known target kind (%q)", c.Env, kind)
 	}
+	if err := c.checkBranch(root, env); err != nil {
+		return err
+	}
 	// The values come with the deploy bot's token, or — a person deploying
 	// from their own machine — under a read code they type or pass in
 	// $W17_SECRETS_CODE. Checked before anything runs: a run with neither
@@ -137,7 +145,6 @@ func (c *Cmd) Run() error {
 	if dirty && !c.AllowDirty {
 		return errors.New("deploy: the tree has uncommitted changes — commit them (the images and the pinned migrations should match a commit), or pass --allow-dirty")
 	}
-
 	selfPath, err := self()
 	if err != nil {
 		return err
@@ -157,11 +164,23 @@ func (c *Cmd) Run() error {
 		}
 		return run(os.Stdin, core.Stdout, root, selfPath, args...)
 	}
+	c.w17 = w17
 	if c.WithTests {
 		step("the e2e suite")
 		if err := w17("test"); err != nil {
 			return fmt.Errorf("deploy: the e2e suite failed — nothing was deployed: %w", err)
 		}
+	}
+	// The compat gate, before anything is minted, built or shipped: once the
+	// project is live, a schema that breaks what the environment runs stops
+	// here (decision environments-as-tiers-on-shared-servers §4).
+	step("the compat gate of " + c.Env)
+	gate := []string{"env", "gate", "--env", c.Env, "--commit", sha}
+	if c.AllowBreak {
+		gate = append(gate, "--allow-breaking")
+	}
+	if err := w17(gate...); err != nil {
+		return fmt.Errorf("deploy: the compat gate refused it — nothing was deployed: %w", err)
 	}
 	// A project with no proto tree deploys only its infrastructure (its
 	// websites): it has no schema, so no migrations to mint.
@@ -169,7 +188,20 @@ func (c *Cmd) Run() error {
 	if protoDir == "" {
 		protoDir = "proto"
 	}
-	if dirExists(filepath.Join(root, protoDir)) {
+	mint, err := c.branchRule(view, env, root)
+	if err != nil {
+		return err
+	}
+	if dirExists(filepath.Join(root, protoDir)) && !mint {
+		// An environment that takes any branch adds nothing to the chain
+		// production walks: the migrations must be minted already.
+		step("the migrations are minted and pinned (" + c.Env + " takes any branch, so it mints none)")
+		if err := w17("migrate", "check", "--generated"); err != nil {
+			return fmt.Errorf("deploy: %s takes any branch, so a deploy into it adds no migration to the project's chain, which production walks too — "+
+				"mint them on the branch an environment deploys from (deploy_branch), or give %s a branch: `w17ctl infra set environments.%s.deploy_branch=<branch>`: %w", c.Env, c.Env, c.Env, err)
+		}
+	}
+	if dirExists(filepath.Join(root, protoDir)) && mint {
 		step("mint and pin the migrations")
 		// migrate generate and codegen both run in root with their default lock,
 		// w17/lock.yaml: that is the file generate pins and the images are built
@@ -348,6 +380,7 @@ func (c *Cmd) Run() error {
 	if err := deployServer(target, stack, exports, "", core.Stdout); err != nil {
 		return fmt.Errorf("deploy: deploy-server.sh: %w", err)
 	}
+	c.record(sha)
 	fmt.Fprint(core.Stdout, c.deployed(tag, where))
 	fmt.Fprint(core.Stdout, warning)
 	return nil
@@ -502,6 +535,47 @@ func imageName(project string) string {
 }
 
 func step(s string) { fmt.Fprintf(core.Stdout, "\n── %s\n", s) }
+
+// checkBranch is the environments' branch rule: a deploy from a working copy
+// runs `migrate generate`, so a deploy into
+// an environment from a branch other than its deploy_branch would add that
+// branch's migrations to the one chain every environment walks. The lock's
+// deploy_branch is resolved: "" is any branch (`"*"`, or no default), a prod
+// environment without one is `production`. The checkout's branch is git's;
+// on a detached checkout, W17_INITIATIVE's, as every branch-reading command
+// reads it. There is no override: an environment that should take any branch
+// says so in w17/infra.yaml, where it is reviewed. A promotion (--from) never
+// gets here — it builds nothing and its workflow keeps the rule itself.
+func (c *Cmd) checkBranch(root string, env *codegenpb.LockInfraEnvironment) error {
+	want := env.GetDeployBranch()
+	if want == "" {
+		return nil
+	}
+	var out bytes.Buffer
+	if err := run(nil, &out, root, "git", "branch", "--show-current"); err != nil {
+		return fmt.Errorf("deploy: environment %s deploys only from branch %q, and git cannot say which branch this checkout is on: %w", c.Env, want, err)
+	}
+	branch := strings.TrimSpace(out.String())
+	if branch == "" {
+		b, err := storageclient.BranchFromEnv()
+		if err != nil {
+			return fmt.Errorf("deploy: %w", err)
+		}
+		branch = b
+	}
+	switch branch {
+	case want:
+		return nil
+	case "":
+		return fmt.Errorf("deploy: environment %s deploys only from branch %q, and this checkout is on no branch (a detached HEAD) — check out %s, or set %s to the branch being built",
+			c.Env, want, want, storageclient.InitiativeEnv)
+	}
+	return fmt.Errorf("deploy: environment %s deploys only from branch %q (its deploy_branch), and this checkout is on %q — "+
+		"a deploy from another branch would add that branch's migrations to the chain every environment walks. "+
+		"Merge into %s and deploy from there, or promote what another environment runs (--from). "+
+		"An environment of your own that should take any branch: `w17ctl infra set environments.%s.deploy_branch=*`",
+		c.Env, want, branch, want, c.Env)
+}
 
 // gitState: whether the tree has uncommitted changes, and HEAD's short sha.
 func gitState(root string) (dirty bool, sha string, err error) {
@@ -694,11 +768,69 @@ func (c *Cmd) promote(root string, env *codegenpb.LockInfraEnvironment, all []*c
 	if from == nil || from.GetTargetKind() != "swarm" {
 		return fmt.Errorf("deploy --from: %q is not a swarm environment of this project (%s)", c.From, strings.Join(names, ", "))
 	}
+	// promotes_from states the order of tiers: set, it is the one source. The
+	// generated workflow refuses another one too; this says so before gh runs.
+	only, err := promotesFrom(c.LockPath, c.Env)
+	if err != nil {
+		return fmt.Errorf("deploy --from: %w", err)
+	}
+	if only != "" && only != c.From {
+		return fmt.Errorf("deploy --from: %s is promoted from %s only (environments.%s.promotes_from in w17/infra.yaml) — `w17ctl deploy --env %s --from %s`, or change promotes_from in a reviewed commit", c.Env, only, c.Env, c.Env, only)
+	}
 	workflow := "w17-deploy-" + c.Env + ".yaml"
 	fmt.Fprintf(core.Stdout, "Promoting to %s the release %s runs: the %s workflow, input from=%s.\n", c.Env, c.From, workflow, c.From)
-	if err := run(nil, core.Stdout, root, "gh", "workflow", "run", workflow, "-f", "from="+c.From); err != nil {
+	args := []string{"workflow", "run", workflow, "-f", "from=" + c.From}
+	if c.AllowBreak {
+		args = append(args, "-f", "allow_breaking=true")
+	}
+	if err := run(nil, core.Stdout, root, "gh", args...); err != nil {
 		return fmt.Errorf("deploy --from: gh workflow run %s: %w — or run it from Actions → Deploy %s → Run workflow, with from: %s (the workflow is 0.3's: `w17ctl target ci init` writes it)", workflow, err, c.Env, c.From)
 	}
 	fmt.Fprintf(core.Stdout, "Started — `gh run watch` follows it.\n")
 	return nil
+}
+
+// record reports the deployed schema live in the environment — the baseline
+// its next deploy is gated against. The deploy already succeeded: a failed
+// record is said, not raised.
+func (c *Cmd) record(sha string) {
+	if c.w17 == nil {
+		return
+	}
+	if err := c.w17("env", "record", "--env", c.Env, "--commit", sha); err != nil {
+		fmt.Fprintf(core.Stdout, "\nWARNING: deployed, but the release was not recorded (%v) — the next deploy of %s is gated against the release before it; run `w17ctl env record --env %s --commit %s`\n", err, c.Env, c.Env, sha)
+	}
+}
+
+// branchRule is the deploy's branch binding on the 0.3 line (decision
+// environments-as-tiers-on-shared-servers §4): an environment with a
+// deploy_branch takes a deploy from that branch alone, and only such a deploy
+// mints migrations — one chain per connection, which every environment and
+// production walk, extended only by a branch some environment deploys from. An
+// environment that takes any branch mints none. Before 0.3 (or with a console
+// that does not say the line) it is not applied: mint is true, as it was.
+func (c *Cmd) branchRule(view *codegenpb.LockView, env *codegenpb.LockInfraEnvironment, root string) (mint bool, err error) {
+	if !line03(view) {
+		return true, nil
+	}
+	want := env.GetDeployBranch()
+	if want == "" || want == "*" {
+		return false, nil
+	}
+	var out bytes.Buffer
+	if err := run(nil, &out, root, "git", "rev-parse", "--abbrev-ref", "HEAD"); err != nil {
+		return false, fmt.Errorf("deploy: git rev-parse: %w", err)
+	}
+	if got := strings.TrimSpace(out.String()); got != want {
+		return false, fmt.Errorf("deploy: %s deploys from branch %s (its deploy_branch), and this checkout is on %s — switch to %s, "+
+			"or deploy a tier that takes this branch; the branch is what decides which migrations join the chain production walks", c.Env, want, got, want)
+	}
+	return true, nil
+}
+
+// line03 reports whether the project generates on the 0.3 line or newer,
+// as the console says it (the lock view's sdk floor).
+func line03(view *codegenpb.LockView) bool {
+	f := view.GetSdkFloor()
+	return semver.IsValid(f) && semver.Compare(semver.MajorMinor(f), "v0.3") >= 0
 }

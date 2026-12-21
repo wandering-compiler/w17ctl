@@ -4,8 +4,10 @@
 // current proto and reports drift, without running a full codegen.
 //
 // As a thin client, w17ctl recomputes nothing itself: it uploads the
-// proto set (including the committed locks) to the console's VerifyAcl /
-// VerifyEventbus RPCs, which recompute + compare server-side. The lock's
+// proto set (including the committed locks) to the console's VerifyTree
+// RPC — streamed in chunks, once for both locks — which recomputes and
+// compares server-side; a console without it is asked VerifyAcl /
+// VerifyEventbus, one unary call per lock. The lock's
 // SIGNATURE is likewise checked server-side via VerifyLock — the client
 // holds no verifier key.
 package verify
@@ -22,6 +24,7 @@ import (
 	"regexp"
 
 	"golang.org/x/mod/semver"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -133,25 +136,10 @@ func Run(out io.Writer, console string, allowStalePins bool) error {
 		}
 	}
 
-	if hasAcl {
-		fmt.Fprintln(out, "verifying ACL lock…")
-		checked++
-		ctx, cancel := core.ClientCtx()
-		res, verr := cl.VerifyAcl(ctx, &codegenpb.VerifyRequest{Files: files, GoModule: goModule})
-		cancel()
-		if e := verifyErr(res, verr); e != nil {
-			errs = append(errs, fmt.Errorf("acl: %w", e))
-		}
-	}
-	if hasEventbus {
-		fmt.Fprintln(out, "verifying eventbus lock…")
-		checked++
-		ctx, cancel := core.ClientCtx()
-		res, verr := cl.VerifyEventbus(ctx, &codegenpb.VerifyRequest{Files: files, GoModule: goModule})
-		cancel()
-		if e := verifyErr(res, verr); e != nil {
-			errs = append(errs, fmt.Errorf("eventbus: %w", e))
-		}
+	if hasAcl || hasEventbus {
+		n, treeErrs := verifyLocks(out, cl, conn, files, goModule, hasAcl, hasEventbus)
+		checked += n
+		errs = append(errs, treeErrs...)
 	}
 
 	// Plugin trees. The lock pins the digest of what was fetched; the tree is
@@ -364,6 +352,72 @@ func permissionDenials(errs []error) []string {
 // back to the whole message when the shape changes, because a message naming
 // the wrong thing is worse than one naming less.
 var permissionName = regexp.MustCompile(`missing permission ([A-Za-z0-9_.]+)`)
+
+// verifyLocks recomputes the committed ACL and eventbus locks server-side:
+// one VerifyTree call that uploads the tree once, in chunks, for every lock
+// asked for, and — on a console that cannot take it
+// (core.VerifyTreeFallback) — VerifyAcl and VerifyEventbus, which carry the
+// whole tree in one unary message each, as before. It answers how many
+// locks it checked and the drift (or refusal) of each.
+func verifyLocks(out io.Writer, cl core.CodegenConsole, conn grpc.ClientConnInterface, files []*codegenpb.ProtoFile, goModule string, hasAcl, hasEventbus bool) (int, []error) {
+	var checked int
+	var errs []error
+	if hasAcl {
+		fmt.Fprintln(out, "verifying ACL lock…")
+		checked++
+	}
+	if hasEventbus {
+		fmt.Fprintln(out, "verifying eventbus lock…")
+		checked++
+	}
+	ctx, cancel := core.ClientCtx()
+	res, terr := core.VerifyTree(ctx, cl, conn, &codegenpb.VerifyTreeRequest{
+		GoModule: goModule, Acl: hasAcl, Eventbus: hasEventbus,
+	}, files)
+	cancel()
+	switch {
+	case terr == nil:
+		if hasAcl {
+			if e := verifyErr(res.GetAcl(), nil); e != nil {
+				errs = append(errs, fmt.Errorf("acl: %w", e))
+			}
+		}
+		if hasEventbus {
+			if e := verifyErr(res.GetEventbus(), nil); e != nil {
+				errs = append(errs, fmt.Errorf("eventbus: %w", e))
+			}
+		}
+		return checked, errs
+	case !core.VerifyTreeFallback(terr):
+		// The console took the call and failed it: the same error for each
+		// lock it was asked about, so each names its surface.
+		if hasAcl {
+			errs = append(errs, fmt.Errorf("acl: %w", terr))
+		}
+		if hasEventbus {
+			errs = append(errs, fmt.Errorf("eventbus: %w", terr))
+		}
+		return checked, errs
+	}
+	// The unary pair (deprecated on the console, kept for this case).
+	if hasAcl {
+		ctx, cancel := core.ClientCtx()
+		res, verr := cl.VerifyAcl(ctx, &codegenpb.VerifyRequest{Files: files, GoModule: goModule})
+		cancel()
+		if e := verifyErr(res, verr); e != nil {
+			errs = append(errs, fmt.Errorf("acl: %w", e))
+		}
+	}
+	if hasEventbus {
+		ctx, cancel := core.ClientCtx()
+		res, verr := cl.VerifyEventbus(ctx, &codegenpb.VerifyRequest{Files: files, GoModule: goModule})
+		cancel()
+		if e := verifyErr(res, verr); e != nil {
+			errs = append(errs, fmt.Errorf("eventbus: %w", e))
+		}
+	}
+	return checked, errs
+}
 
 // verifyErr turns a Verify* RPC outcome into an error: a transport
 // error surfaces as-is; an ok=false result becomes the drift message.

@@ -13,7 +13,7 @@ import (
 // deployment. One run per invocation by design (concurrency lives in each
 // preset's stress.yaml plan); for a series, loop in the shell over targets.
 type Cmd struct {
-	Target      string `arg:"" name:"target" placeholder:"URL" help:"REST base URL of the deployed gateway to load, e.g. http://localhost:8080 (or a staging URL) — required."`
+	Target      string `arg:"" name:"target" placeholder:"URL" help:"REST base URL of the deployed gateway to load, e.g. http://localhost:8080 (or a staging URL) — required. A target closed behind basic_auth: set W17_E2E_BASIC_AUTH=user:password."`
 	RPC         string `name:"rpc" placeholder:"HOST:PORT" help:"The gateway's RPC (gRPC) listener, for presets whose stress.yaml says transport: rpc."`
 	Preset      string `name:"preset" short:"p" help:"Run only this stress preset (empty = every preset). Combine with --domain if the same preset name exists in more than one domain. (-p is deprecated here: it becomes --proto in 0.4.)"`
 	Domain      string `name:"domain" help:"Scope --preset to this domain; alone, run every preset in the domain (empty = any/all)."`

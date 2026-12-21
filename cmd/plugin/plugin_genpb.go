@@ -2,12 +2,15 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/wandering-compiler/w17ctl/internal/codegen"
 	"github.com/wandering-compiler/w17ctl/internal/core"
@@ -54,7 +57,10 @@ func (c *GenPbCmd) Run() error {
 	if err != nil {
 		return fmt.Errorf("plugin gen: %w", err)
 	}
-	if len(protoFiles) == 0 {
+	if len(protoFiles) == 0 && !declaresExporters(pluginYaml) {
+		// Only an exporter plugin (platform 1.23) is whole without protos:
+		// its contract is its env and RegisterExporter. Anything else with
+		// none is a wrong directory.
 		return fmt.Errorf("plugin gen: no .proto files under %s", filepath.Join(dir, "proto"))
 	}
 
@@ -153,7 +159,7 @@ func (c *GenPbCmd) Run() error {
 			pbCount++
 		}
 	}
-	if pbCount == 0 {
+	if pbCount == 0 && len(protoFiles) > 0 {
 		return fmt.Errorf("plugin gen: server produced no output (check proto under %s) — the existing gen/pb is left as it was", filepath.Join(dir, "proto"))
 	}
 	if err := clearGeneratedPb(outDir); err != nil {
@@ -171,10 +177,25 @@ func (c *GenPbCmd) Run() error {
 	return nil
 }
 
+// declaresExporters reports whether plugin.yaml declares `exporters:`.
+func declaresExporters(pluginYaml []byte) bool {
+	var m struct {
+		Exporters []struct {
+			Name string `yaml:"name"`
+		} `yaml:"exporters"`
+	}
+	return yaml.Unmarshal(pluginYaml, &m) == nil && len(m.Exporters) > 0
+}
+
 // readPluginProto walks protoDir for *.proto and returns them as
 // proto-root-relative ProtoFiles ("types/models.proto") — raw bytes,
-// placeholders unexpanded (the server expands them).
+// placeholders unexpanded (the server expands them). A plugin without a
+// proto/ directory has no messages, tables or services — an exporter alone,
+// like telemetry (platform 1.23) — and reads as no files.
 func readPluginProto(protoDir string) ([]*codegenpb.ProtoFile, error) {
+	if _, err := os.Stat(protoDir); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	var files []*codegenpb.ProtoFile
 	err := filepath.WalkDir(protoDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

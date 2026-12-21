@@ -157,7 +157,7 @@ var root struct {
 	Certs          certs.Cmd             `cmd:"" help:"Fill a directory with a local dev PKI (self-signed CA + CA-signed server leaf) for the internal-mesh TLS switch (W17_INTERNAL_TLS=on). Idempotent — never overwrites existing files. init seeds w17/certs/dev.local/ automatically; use this to refill or to scaffold a prod cert dir's missing material."`
 
 	// --- Issue reports ---
-	I18n    i18ncmd.Cmd    `cmd:"" name:"i18n" help:"The translation catalogs: what is translated, what waits for review (fuzzy), what is left."`
+	I18n    i18ncmd.Cmd    `cmd:"" name:"i18n" help:"The translation catalogs: what is translated, what waits for review (fuzzy), what is left. codegen fills them with the sentences your handlers raise (Go, Python, TypeScript or Rust), read on this machine by the SDK's extractor."`
 	Pentest pentestcmd.Cmd `cmd:"" help:"Probe a deployed, non-production gateway for the security properties the project's model promises (authentication, link credentials, error bodies, security headers). Exits non-zero on a violated control."`
 	Roadmap roadmapcmd.Cmd `cmd:"" help:"w17's roadmap: the features each release is to bring — planned, in progress, shipped. --release narrows it to one."`
 	Report  reportcmd.Cmd  `cmd:"" help:"Tell w17 what is wrong, missing or unclear — a security issue, a bug, a docs gap, a feature request — and follow what happens to it. Kept and triaged by the console; you are mailed when it ships, or when triage makes it later than you expect."`

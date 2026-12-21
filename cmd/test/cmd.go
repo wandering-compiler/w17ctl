@@ -21,6 +21,9 @@ import (
 // the stack down. Against a surface that binds devices (DPoP), the suite
 // signs for the gateway's configured public origin while it dials that
 // port — w17ctl reads the origin from the stack (internal/testsuite/dpop.go).
+// The CLI scenarios (tests/cli/, tests/schedule/) run the bundle's own
+// binary in one-off containers of this run's stack, as a deployment's jobs
+// do (internal/testsuite/cli.go).
 type Cmd struct {
 	ComposeFile    string `name:"compose-file" placeholder:"PATH" help:"Compose file that launches the stack (default: compose.yaml at the project root)."`
 	Project        string `name:"project" help:"COMPOSE_PROJECT_NAME for the run (default: <compose-name>-e2e-<random> so runs never collide)."`
@@ -31,7 +34,7 @@ type Cmd struct {
 	RPC            string `name:"rpc" placeholder:"HOST:PORT" help:"The gateway's RPC (gRPC) listener (default: auto-discovered — the gateway service's published :8082)."`
 	Admin          string `name:"admin" help:"Admin endpoint URL (default: auto-discovered from the running stack — the -admin compose service, or the admin listener inside the composed binary)."`
 	Domain         string `name:"domain" help:"Run only this domain (empty = all)."`
-	Transport      string `name:"transport" env:"W17_TEST_TRANSPORT" help:"Run only these transports: rest, mcp, admin, rpc, or a comma-separated list of them (empty = all). A run that leaves one out on purpose names the rest — e.g. rest,admin. The env var reaches a w17ctl test that a script runs."`
+	Transport      string `name:"transport" env:"W17_TEST_TRANSPORT" help:"Run only these transports: rest, mcp, admin, rpc, cli (the generated CLI's commands), schedule (its scheduled commands, run as their jobs run them), or a comma-separated list of them (empty = all). A run that leaves one out on purpose names the rest — e.g. rest,admin. The env var reaches a w17ctl test that a script runs."`
 	Verbose        bool   `name:"verbose" help:"Per-step progress output (passes -test.v to the suite)."`
 	Image          string `name:"image" default:"golang:1.27-alpine" help:"Builder image used to cross-compile the suite."`
 	GomodVolume    string `name:"gomod-volume" default:"w17ctl-gomod" help:"Named Docker volume for the Go module cache (shared across runs)."`

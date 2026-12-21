@@ -9,6 +9,7 @@ import (
 
 	compat "github.com/wandering-compiler/w17ctl/internal/compat"
 	"github.com/wandering-compiler/w17ctl/internal/core"
+	"github.com/wandering-compiler/w17ctl/internal/releasegate"
 	"github.com/wandering-compiler/w17ctl/internal/storageclient"
 
 	reviewpb "github.com/wandering-compiler/sdk/go/pb/consoleapi/review"
@@ -22,11 +23,14 @@ import (
 type Cmd struct {
 	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console storage endpoint. Defaults to the logged-in console (w17ctl login), else the compiled-in default."`
 
-	Add         CreateCmd      `cmd:"" aliases:"create" help:"Add an environment (dev|prod). ('create' is the deprecated spelling.)"`
+	Add         CreateCmd      `cmd:"" aliases:"create" help:"Add an environment (dev|prod), or bring back one removed earlier with its values. ('create' is the deprecated spelling.)"`
+	Remove      RemoveCmd      `cmd:"" help:"Remove an environment: the console archives it — listed nowhere, its values kept and fetched by no deploy, until it is added again. (w17ctl infra env remove does this and takes it out of w17/infra.yaml.)"`
 	List        ListCmd        `cmd:"" help:"List a project's environments."`
 	SetMode     SetModeCmd     `cmd:"" name:"set-mode" help:"Flip an environment between dev and prod."`
 	SetDeployed SetDeployedCmd `cmd:"" name:"set-deployed" help:"Pin what snapshot is live in an environment (the prod-gate baseline)."`
 	CheckDB     CheckDBCmd     `cmd:"" name:"check-db" help:"Dev wipe-DB warning: can this environment's DB forward-migrate to a target snapshot, or must it be reset?"`
+	Gate        GateCmd        `cmd:"" name:"gate" help:"The deploy's compat gate: may this project's schema go live in the environment? Free until the project's first prod release; after it, a change breaking what the environment runs is refused. The deploy runs it."`
+	Record      RecordCmd      `cmd:"" name:"record" help:"Record this project's schema as live in the environment (after a deploy succeeded): the baseline its next deploy is checked against. The deploy runs it."`
 }
 
 func parseMode(s string) (reviewpb.Environment_Mode, error) {
@@ -73,10 +77,51 @@ func (c *CreateCmd) Run(parent *Cmd) error {
 	ctx, cancel := core.ClientCtx()
 	defer cancel()
 	resp, err := sc.EM.Create(ctx, &reviewpb.CreateEnvReq{ProjectId: project, Name: c.Name, Mode: mode})
-	if err != nil {
-		return fmt.Errorf("create env: %w", err)
+	// A live environment of the name: an older console refuses the INSERT
+	// (AlreadyExists), a current one's UPSERT changes no row (NotFound).
+	if code := status.Code(err); code == codes.AlreadyExists || code == codes.NotFound {
+		return fmt.Errorf("add env: environment %q exists already — `w17ctl env set-mode --name %s --mode …` changes its mode", c.Name, c.Name)
 	}
-	fmt.Fprintf(core.Stdout, "created environment %q (%s, id=%s)\n", c.Name, c.Mode, resp.GetId())
+	if err != nil {
+		return fmt.Errorf("add env: %w", err)
+	}
+	// A new one, or one removed earlier brought back with its values.
+	fmt.Fprintf(core.Stdout, "added environment %q (%s, id=%s)\n", c.Name, c.Mode, resp.GetId())
+	return nil
+}
+
+// --- remove -------------------------------------------------------
+
+type RemoveCmd struct {
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
+	Name    string `name:"name" placeholder:"NAME" required:"" help:"Environment name."`
+}
+
+func (c *RemoveCmd) Run(parent *Cmd) error {
+	project, err := storageclient.ResolveProjectID(c.Project)
+	if err != nil {
+		return err
+	}
+	sc, err := storageclient.DialStorageFn(parent.Console)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+
+	ctx, cancel := core.ClientCtx()
+	defer cancel()
+	removed, err := sc.RemoveEnvironment(ctx, project, c.Name)
+	if status.Code(err) == codes.Unimplemented {
+		return fmt.Errorf("remove env: this console cannot remove an environment yet (it is older than the archive) — its environment %q and its values stay", c.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("remove env: %w", err)
+	}
+	if !removed {
+		fmt.Fprintf(core.Stdout, "the console lists no environment %q — nothing removed\n", c.Name)
+		return nil
+	}
+	fmt.Fprintf(core.Stdout, "removed environment %q: listed nowhere, its values kept and fetched by no deploy — `w17ctl env add --name %s` brings it back with them\n", c.Name, c.Name)
 	return nil
 }
 
@@ -298,4 +343,29 @@ func (c *SetModeCmd) Run(parent *Cmd) error {
 	}
 	fmt.Fprintf(core.Stdout, "environment %q → %s\n", c.Name, c.Mode)
 	return nil
+}
+
+// --- gate / record --------------------------------------------------
+
+// GateCmd is `w17ctl env gate`.
+type GateCmd struct {
+	Env           string `name:"env" required:"" placeholder:"NAME" help:"The environment being deployed."`
+	Project       string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
+	Commit        string `name:"commit" placeholder:"SHA" help:"The commit being deployed (recorded beside the schema)."`
+	AllowBreaking bool   `name:"allow-breaking" help:"Deploy a breaking change into a dev environment anyway (never into prod)."`
+}
+
+func (c *GateCmd) Run(parent *Cmd) error {
+	return releasegate.Check(releasegate.Request{Console: parent.Console, Project: c.Project, Environment: c.Env, Commit: c.Commit, AllowBreaking: c.AllowBreaking})
+}
+
+// RecordCmd is `w17ctl env record`.
+type RecordCmd struct {
+	Env     string `name:"env" required:"" placeholder:"NAME" help:"The environment deployed."`
+	Project string `name:"project" placeholder:"ID" env:"W17_PROJECT_ID" help:"Project id. Empty = read from the current project's lock."`
+	Commit  string `name:"commit" placeholder:"SHA" help:"The commit deployed."`
+}
+
+func (c *RecordCmd) Run(parent *Cmd) error {
+	return releasegate.Record(releasegate.Request{Console: parent.Console, Project: c.Project, Environment: c.Env, Commit: c.Commit})
 }

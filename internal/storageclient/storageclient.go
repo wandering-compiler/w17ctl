@@ -111,6 +111,9 @@ type StorageClients struct {
 	// Roadmap is w17's public roadmap (`w17ctl roadmap`).
 	Roadmap consolerpcpb.RoadmapClient
 
+	// RG is the deploy's compat gate (`w17ctl env gate|record`, `w17ctl deploy`).
+	RG ReleaseGateClient
+
 	Close func()
 }
 
@@ -151,6 +154,7 @@ func DialStorage(addr string) (*StorageClients, error) {
 		ES:      consolerpcpb.NewEnvironmentSecretsClient(conn),
 		IR:      consolerpcpb.NewIssueReportsClient(conn),
 		Roadmap: consolerpcpb.NewRoadmapClient(conn),
+		RG:      NewReleaseGateClient(conn),
 		Close:   func() { _ = conn.Close() },
 	}, nil
 }
@@ -246,6 +250,11 @@ func IsTrunkBranch(name string) bool {
 // also means an exported value cannot silently displace the branch somebody
 // is standing on.
 const InitiativeEnv = "W17_INITIATIVE"
+
+// BranchFromEnv is the branch InitiativeEnv names, as initiativeFromEnv reads
+// it: what a command that needs the checkout's branch falls back to on a
+// detached checkout (a CI job's).
+func BranchFromEnv() (string, error) { return initiativeFromEnv() }
 
 // initiativeFromEnv returns the branch named by InitiativeEnv.
 //

@@ -22,7 +22,7 @@ import (
 
 // FrontendCmd is `w17ctl target frontend <leaf>`.
 type FrontendCmd struct {
-	Add FrontendAddCmd `cmd:"" help:"Add a web frontend: its generated client (clients[]), its frontend: block in w17/infra.yaml and a minimal app (Vite react/vue/vanilla, or Next) — in an existing app only the missing pieces. Nothing that exists is overwritten."`
+	Add FrontendAddCmd `cmd:"" help:"Add a web frontend: its generated client (clients[]), its frontend: block in w17/infra.yaml and a minimal app (Vite react/vue/svelte/vanilla, or Next) — in an existing app only the missing pieces. Nothing that exists is overwritten."`
 }
 
 // FrontendAddCmd is `w17ctl target frontend add <name>`
@@ -37,14 +37,14 @@ type FrontendCmd struct {
 // codegen's output: the console is a trust boundary.
 type FrontendAddCmd struct {
 	Name        string   `arg:"" help:"The frontend's name: the workload in w17/infra.yaml, and its directory unless --dir says otherwise."`
-	Framework   string   `name:"framework" required:"" enum:"react,vue,vanilla,next" help:"react | vue | vanilla (a Vite bundle the gateway serves) | next (a Next server of its own)."`
+	Framework   string   `name:"framework" required:"" enum:"react,vue,svelte,vanilla,next" help:"react | vue | svelte | vanilla (a Vite bundle the gateway serves) | next (a Next server of its own)."`
 	Serve       string   `name:"serve" enum:",static,node" default:"" help:"static | node. Default: node for next, static otherwise."`
 	Dir         string   `name:"dir" placeholder:"PATH" help:"The app's directory, project-relative (default: the name)."`
 	API         string   `name:"api" placeholder:"SURFACE" help:"The REST surface it talks to (app-api). Default: the one its client implies, resolved at codegen."`
 	RestSurface string   `name:"rest-surface" placeholder:"NAME" help:"Scope its generated client to one (w17.rest_api) surface by name. Default: the whole project."`
 	Wire        string   `name:"wire" placeholder:"NAME" help:"The client's wire: json | protobuf | unspecified."`
 	Host        []string `name:"host" sep:"none" help:"frontend.hosts: a label, a host name or @ (the environment's domain); repeatable. Default: the preset's (an environment's only frontend takes its domain)."`
-	SSR         bool     `name:"ssr" help:"Its gateway renders its pages for crawlers and link-preview bots (a static react or vue app): adds the server entry (src/entry-server), its Vite config and the build:ssr script, and the index.html markers where a rendered page goes."`
+	SSR         bool     `name:"ssr" help:"Its gateway renders its pages for crawlers and link-preview bots (a static react, vue or svelte app): adds the server entry (src/entry-server), its Vite config and the build:ssr script, and the index.html markers where a rendered page goes."`
 	NoLock      bool     `name:"no-lock" help:"Do not bring the lockfile in line with a package.json the scaffold wrote (it runs the package manager, scripts disabled, in the pinned Node image, in docker)."`
 	LockPath    string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file (w17/infra.yaml sits beside it)."`
 	Console     string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console. Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
@@ -86,7 +86,7 @@ var workspaceLockfiles = []struct{ file, pm string }{
 var appProbes = []string{
 	"package.json", "index.html", "vite.config.ts", "tsconfig.json", ".gitignore", ".dockerignore", "Dockerfile",
 	"next.config.js", "next.config.mjs", "next.config.ts",
-	"src", "src/w17-api.ts", "src/main.ts", "src/main.tsx", "src/App.tsx", "src/App.vue", "src/env.d.ts",
+	"src", "src/w17-api.ts", "src/main.ts", "src/main.tsx", "src/App.tsx", "src/App.vue", "src/App.svelte", "src/env.d.ts",
 	"src/entry-server.ts", "src/entry-server.tsx", "vite.config.ssr.ts",
 	"public/.gitkeep", "instrumentation.ts", "src/instrumentation.ts",
 	"app", "app/layout.tsx", "app/page.tsx", "app/api/[...path]/route.ts", "app/healthz/route.ts", "pages",

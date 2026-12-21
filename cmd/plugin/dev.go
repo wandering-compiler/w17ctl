@@ -154,35 +154,55 @@ func (c *DevCmd) Run() error {
 // is the console's newest minor — empty on a dev console that does not know
 // its version, which means v0.1. Without this, every plugin past v0.1 failed
 // `plugin dev` on such a console, at codegen's own engine check.
+//
+// It also pins the SDK the plugins need when the project pins none or an
+// older one. A project without a pin resolves the newest PUBLISHED release,
+// which a prerelease requires_sdk (v0.3.0-rc.3, while v0.2.5 is the newest
+// release) is newer than: codegen then refused the throwaway project for an
+// SDK pin older than the plugin it activates.
 func devPinEngine(dir string, companions []*signInPlugin, console string) error {
 	dirs := []string{dir}
 	for _, p := range companions {
 		dirs = append(dirs, p.dir)
 	}
-	need := ""
+	sdk := ""
 	for _, d := range dirs {
-		if v := requiresSdkMinor(d); v != "" && (need == "" || semver.Compare(v, need) > 0) {
-			need = v
+		if v := requiresSdk(d); v != "" && (sdk == "" || semver.Compare(v, sdk) > 0) {
+			sdk = v
 		}
 	}
-	lockPath := filepath.Join("w17", "lock.yaml")
-	if need == "" || semver.Compare(need, lockedCodegenMinor(lockPath)) <= 0 {
+	if sdk == "" {
 		return nil
 	}
-	fmt.Fprintf(core.Stdout, "plugin dev: generating with the %s engine, the minor the plugins' requires_sdk names\n", need)
+	need := semver.MajorMinor(sdk)
+	lockPath := filepath.Join("w17", "lock.yaml")
+	if semver.Compare(need, lockedCodegenMinor(lockPath)) > 0 {
+		fmt.Fprintf(core.Stdout, "plugin dev: generating with the %s engine, the minor the plugins' requires_sdk names\n", need)
+		if err := core.EditLockOnDisk("plugin dev", console, lockPath, &codegenpb.LockEditIntent{
+			Intent: &codegenpb.LockEditIntent_SetCodegenVersion{
+				SetCodegenVersion: &codegenpb.SetCodegenVersionIntent{Version: need},
+			},
+		}); err != nil {
+			return fmt.Errorf("plugin dev: codegen-version %s: %w", need, err)
+		}
+	}
+	if pinned := lockedSdkVersion(lockPath); pinned != "" && semver.Compare(pinned, sdk) >= 0 {
+		return nil
+	}
+	fmt.Fprintf(core.Stdout, "plugin dev: pinning SDK %s, the plugins' requires_sdk\n", sdk)
 	if err := core.EditLockOnDisk("plugin dev", console, lockPath, &codegenpb.LockEditIntent{
-		Intent: &codegenpb.LockEditIntent_SetCodegenVersion{
-			SetCodegenVersion: &codegenpb.SetCodegenVersionIntent{Version: need},
+		Intent: &codegenpb.LockEditIntent_SetSdkVersion{
+			SetSdkVersion: &codegenpb.SetSdkVersionIntent{Version: sdk},
 		},
 	}); err != nil {
-		return fmt.Errorf("plugin dev: codegen-version %s: %w", need, err)
+		return fmt.Errorf("plugin dev: sdk pin %s: %w", sdk, err)
 	}
 	return nil
 }
 
-// requiresSdkMinor is the minor (v0.2) of the requires_sdk in dir/plugin.yaml,
-// or "" when it names none.
-func requiresSdkMinor(dir string) string {
+// requiresSdk is the requires_sdk in dir/plugin.yaml (v0.3.0-rc.3), or ""
+// when it names none.
+func requiresSdk(dir string) string {
 	data, err := os.ReadFile(filepath.Join(dir, "plugin.yaml"))
 	if err != nil {
 		return ""
@@ -193,7 +213,23 @@ func requiresSdkMinor(dir string) string {
 	if yaml.Unmarshal(data, &m) != nil || !semver.IsValid(m.RequiresSdk) {
 		return ""
 	}
-	return semver.MajorMinor(m.RequiresSdk)
+	return m.RequiresSdk
+}
+
+// lockedSdkVersion is the lock's sdk_version, or "" when it pins none (or
+// pins something that is not a version).
+func lockedSdkVersion(lockPath string) string {
+	data, err := os.ReadFile(lockPath)
+	if err != nil {
+		return ""
+	}
+	var lk struct {
+		SdkVersion string `yaml:"sdk_version"`
+	}
+	if yaml.Unmarshal(data, &lk) != nil || !semver.IsValid(lk.SdkVersion) {
+		return ""
+	}
+	return lk.SdkVersion
 }
 
 // lockedCodegenMinor is the codegen minor the lock generates with: its

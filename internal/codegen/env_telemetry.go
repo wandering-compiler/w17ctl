@@ -13,9 +13,10 @@ import (
 
 // otelEndpointKey is the telemetry export's endpoint. Before codegen 0.3
 // every bundle exported OTLP/gRPC to it (w17-tracing:4317); from 0.3 only
-// the bundle running the domain's telemetry consumer reads it (the storage
-// bundle, or a composed -server folding it), as an OTLP/HTTP receiver
-// (w17-tracing:4318).
+// the bundle running the domain's system-events subscriber reads it (the
+// storage bundle, or a composed -server folding it), as an OTLP/HTTP
+// receiver (w17-tracing:4318) — and since exporters are plugins, only when
+// the telemetry plugin is activated there (its fallback endpoint).
 const otelEndpointKey = "W17_OTEL_ENDPOINT"
 
 // staleTelemetryEnvWarnings reports an author-owned .env that kept the
@@ -58,11 +59,11 @@ func staleTelemetryEnvWarnings(root string, writes []*codegenpb.GeneratedFile) [
 		switch {
 		case !wanted:
 			out = append(out, fmt.Sprintf(
-				"%s: %s=%s — nothing in this bundle reads it any more (codegen 0.3: the domain's telemetry consumer, in the storage bundle, exports); delete the line, or delete %s to regenerate it from defaults",
+				"%s: %s=%s — nothing in this bundle reads it any more (codegen 0.3: the telemetry plugin, activated in the domain and run by the storage bundle's subscriber, exports); delete the line, or delete %s to regenerate it from defaults",
 				rel, otelEndpointKey, got, rel))
 		case strings.HasSuffix(got, ":4317") && strings.HasSuffix(want, ":4318"):
 			out = append(out, fmt.Sprintf(
-				"%s: %s=%s names the OTLP/gRPC port; the telemetry consumer exports OTLP/HTTP (the default is now %s) — update the line, or delete %s to regenerate it from defaults",
+				"%s: %s=%s names the OTLP/gRPC port; the telemetry plugin exports OTLP/HTTP (the default is now %s) — update the line, or delete %s to regenerate it from defaults",
 				rel, otelEndpointKey, got, want, rel))
 		}
 	}

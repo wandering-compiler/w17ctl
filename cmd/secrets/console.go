@@ -77,7 +77,7 @@ type SetCmd struct {
 	Plain      bool     `name:"plain" help:"Write environment VARIABLES (shown back in the console: a domain, a port), not secrets. Only these may be given as KEY=value."`
 	AllowEmpty bool     `name:"allow-empty" help:"Accept an empty value (refused otherwise: it is how a mistyped pipe blanks a production value)."`
 	Dir        string   `name:"dir" placeholder:"DIR" help:"Write every DIR/<service>.env (dotenv lines) in one write, under one code — what secrets fetch writes, or a whole environment moved from elsewhere. Merges: a key the files leave out keeps its value. Takes no SERVICE or KEY."`
-	Store      string   `name:"store" placeholder:"NAME" help:"Write a store's one value (its W17_STORE_<NAME>_DSN) to every service that opens the store, as the stack's deploy/<env>/services/*/.env.example markers name them — asked for without echo, or one W17_STORE_<NAME>_DSN=… dotenv line on stdin. Every service of a store must carry the identical value; a deploy refuses a split store. Takes no SERVICE or KEY."`
+	Store      string   `name:"store" placeholder:"NAME" help:"Write a store's one value (its W17_STORE_<NAME>_DSN) to every service that opens the store, as the stack's deploy/<env>/services/*/.env.example markers name them — asked for without echo, or one W17_STORE_<NAME>_DSN=… dotenv line on stdin. Every service of a store must name the same place (only the credentials in it may differ: set a narrower one for a single service, such as a scheduled job's, with SERVICE KEY); a deploy refuses a split store. Takes no SERVICE or KEY."`
 	Service    string   `arg:"" optional:"" help:"The stack service the values are for (its <service>.env on the target)."`
 	Keys       []string `arg:"" optional:"" help:"The env var names, each asked for without echo (or KEY=value with --plain). None: dotenv lines KEY=value from stdin, which set only those keys (the service's other keys stay)."`
 }
@@ -225,7 +225,7 @@ func (c *SetCmd) storeWarnings(values []envValue) []string {
 		stores, _ = readStores(dir)
 	}
 	if len(stores) == 0 {
-		return []string{"a W17_STORE_* key is a store's variable: every service that opens the store must carry the identical value, or the deploy refuses the split store — `w17ctl secrets set --env " + c.Env + " --store <name>` writes it to all of them"}
+		return []string{"a W17_STORE_* key is a store's variable: every service that opens the store must name the same place (only the credentials in it may differ), or the deploy refuses the split store — `w17ctl secrets set --env " + c.Env + " --store <name>` writes it to all of them"}
 	}
 	return storeKeyWarnings(c.Env, stores, values)
 }

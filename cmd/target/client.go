@@ -93,7 +93,7 @@ type ClientAddCmd struct {
 	// Non-interactive overrides — when every flag is set the
 	// wizard skips prompting + runs straight to validation +
 	// save. Useful for CI / scripts that already know the answers.
-	Framework  string `name:"framework"  placeholder:"NAME" help:"Skip prompt for framework. One of: core, react, react-native, vue."`
+	Framework  string `name:"framework"  placeholder:"NAME" help:"Skip prompt for framework. One of: core, react, react-native, vue, svelte."`
 	Language   string `name:"language"   placeholder:"NAME" help:"Skip prompt for language. One of: typescript, javascript."`
 	OutputRoot string `name:"output-root" placeholder:"PATH" help:"Skip prompt for output root."`
 	Wire       string `name:"wire"        placeholder:"NAME" help:"Skip prompt for wire format. One of: json, protobuf, unspecified."`
@@ -111,7 +111,7 @@ type ClientAddCmd struct {
 // wizard's selection lists. Order matches display order;
 // `core` first because it's the framework-agnostic default
 // every project starts with.
-var clientFrameworks = []string{"core", "react", "react-native", "vue"}
+var clientFrameworks = []string{"core", "react", "react-native", "vue", "svelte"}
 var clientLanguages = []string{"typescript", "javascript"}
 var clientWires = []string{"unspecified", "json", "protobuf"}
 
@@ -129,6 +129,8 @@ func parseClientFramework(s string) (string, error) {
 		return "react-native", nil
 	case "vue":
 		return "vue", nil
+	case "svelte":
+		return "svelte", nil
 	}
 	return "", fmt.Errorf("unknown framework %q (one of: %s)", s, strings.Join(clientFrameworks, ", "))
 }
@@ -341,7 +343,7 @@ func surfaceLabel(s string) string {
 type ClientSetCmd struct {
 	OutputRoot  string  `arg:"" name:"output-root" help:"The entry's output root, as 'target client list' prints it."`
 	RestSurface *string `name:"rest-surface" placeholder:"NAME" help:"Serve this (w17.rest_api) surface, by its name. \"\" clears it (the whole project)."`
-	Framework   *string `name:"framework" placeholder:"NAME" help:"One of: core, react, react-native, vue."`
+	Framework   *string `name:"framework" placeholder:"NAME" help:"One of: core, react, react-native, vue, svelte."`
 	Language    *string `name:"language" placeholder:"NAME" help:"One of: typescript, javascript."`
 	Wire        *string `name:"wire" placeholder:"NAME" help:"One of: json, protobuf, unspecified."`
 	Server      *string `name:"server" placeholder:"NAME" help:"The server-side handler: next (the same-origin API proxy of a Next frontend), or none."`
