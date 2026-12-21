@@ -1659,6 +1659,15 @@ func applyWriteOps(root, languagesDir, servicesDir string, writes []*codegenpb.G
 		// upload), so the op carries the FINAL merged body; the client just
 		// overwrites the on-disk file with it.
 		isPoCatalog := strings.HasPrefix(rel, langPrefix) && strings.HasSuffix(rel, ".po")
+		// A catalog baked from its .po (<lang>.mf2.json beside <lang>.po,
+		// mergeAndBakeCatalogs) is the merged .po compiled, nothing else: an
+		// edit to it is lost at the next bake whoever made it, and it carries
+		// no header. It is codegen's by PATH, like the .po it comes from. The
+		// record could not say so for a copy that arrived through git — a
+		// catalog committed from another checkout, which this checkout's
+		// record never named — and every pull of a new catalog was refused
+		// "not written by codegen", even with --force.
+		isPoCatalog = isPoCatalog || (strings.HasPrefix(rel, langPrefix) && strings.HasSuffix(rel, ".mf2.json"))
 		// The committed lock.yaml comes back re-signed from the server (the
 		// console is the signer). Like .po, the op
 		// carries the authoritative body, so it always overwrites: the client

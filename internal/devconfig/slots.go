@@ -62,12 +62,63 @@ type composeFile struct {
 	} `yaml:"services"`
 }
 
+// composeIncludes is the `include:` list of compose.w17.yaml: the bundle
+// compose files the stack actually runs. An entry is a path, or (the long
+// form) a map whose `path` is one path or a list of them.
+type composeIncludes struct {
+	Include []yaml.Node `yaml:"include"`
+}
+
+// includedBundles returns the project-relative compose files
+// compose.w17.yaml includes, cleaned, and whether it has an `include:` list
+// at all (an unreadable or include-less file says nothing about the
+// bundles).
+func includedBundles(root string) (map[string]bool, bool) {
+	data, err := os.ReadFile(filepath.Join(root, "compose.w17.yaml"))
+	if err != nil {
+		return nil, false
+	}
+	var ci composeIncludes
+	if err := yaml.Unmarshal(data, &ci); err != nil || len(ci.Include) == 0 {
+		return nil, false
+	}
+	out := map[string]bool{}
+	add := func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode && n.Value != "" {
+			out[filepath.Clean(filepath.FromSlash(n.Value))] = true
+		}
+	}
+	for i := range ci.Include {
+		n := &ci.Include[i]
+		switch n.Kind {
+		case yaml.ScalarNode:
+			add(n)
+		case yaml.MappingNode:
+			for j := 0; j+1 < len(n.Content); j += 2 {
+				if n.Content[j].Value != "path" {
+					continue
+				}
+				v := n.Content[j+1]
+				if v.Kind == yaml.SequenceNode {
+					for _, e := range v.Content {
+						add(e)
+					}
+				} else {
+					add(v)
+				}
+			}
+		}
+	}
+	return out, true
+}
+
 // IntrospectSlots scans a project's rendered compose tree for managed
 // host-port slots and the full set of compose service names. It reads
 // `<root>/compose.w17.yaml` (infra: DBs, NATS, tracing),
 // `<root>/w17/compose.frontend.yaml` (the frontends, when the project has
 // any) plus every `<root>/<servicesDir>/*/compose.yaml` (the per-bundle
-// binaries).
+// binaries) that compose.w17.yaml includes — every one when it has no
+// `include:` list.
 //
 // Best-effort: a compose file that is missing or unparsable is skipped
 // rather than failing the scan — slots only exist once codegen has run,
@@ -89,7 +140,27 @@ func IntrospectSlots(root, servicesDir string) ([]Slot, []string, error) {
 			return nil, nil, fmt.Errorf("devconfig: glob bundles: %w", err)
 		}
 		sort.Strings(matches)
-		files = append(files, matches...)
+		// Only the bundles compose.w17.yaml includes are part of the stack.
+		// A bundle directory it does not include is left over (a tier
+		// folded into a composed binary keeps its old compose.yaml in a
+		// checkout whose output predates the orphan prune), and compose
+		// never publishes its ports. Read anyway, it could take a slot from
+		// the binary that does publish it, since the first file naming a
+		// variable drives the slot: a leftover `core-admin/compose.yaml`
+		// with `${CORE_ADMIN_HOST_PORT}` sorts before `core-server/`, and
+		// `stack up` then read the admin's addresses from the leftover
+		// bundle and left the running binary's CORE_ADMIN_DPOP_ORIGIN on
+		// the default port.
+		included, known := includedBundles(root)
+		for _, m := range matches {
+			if known {
+				rel, err := filepath.Rel(root, m)
+				if err != nil || !included[filepath.Clean(rel)] {
+					continue
+				}
+			}
+			files = append(files, m)
+		}
 	}
 
 	var slots []Slot

@@ -9,7 +9,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/wandering-compiler/sdk/go v0.3.0-rc.4
+	github.com/wandering-compiler/sdk/go v0.3.0-rc.7
 	golang.org/x/mod v0.42.0
 	golang.org/x/term v0.48.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc
