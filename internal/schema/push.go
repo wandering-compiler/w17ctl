@@ -65,6 +65,10 @@ type SchemaPushArgs struct {
 	// w17/migrate-decisions/, already in the console's form; sent with Decide.
 	FileDecisions []string
 	FileCustomSQL map[string]string
+	// BaseMigrationIDs (a dry run only) are the lock's pins: the console
+	// plans against the schema they name instead of its newest (see
+	// PushSchemaRequest.base_migration_ids).
+	BaseMigrationIDs []string
 }
 
 // DecidePayload merges --decide flags with file decisions.
@@ -108,12 +112,13 @@ func PlanPush(args SchemaPushArgs) (*w17registrypb.PushSchemaResponse, error) {
 		return nil, err
 	}
 	resp, err := cl.PushSchema(ctx, &w17registrypb.PushSchemaRequest{
-		ProjectId:       args.ProjectID,
-		Ir:              ir,
-		Mode:            w17registrypb.PushMode_PUSH_MODE_DRY_RUN,
-		ForceInitial:    args.ForceInitial,
-		Decide:          decideFlags,
-		DecideCustomSql: customSQL,
+		ProjectId:        args.ProjectID,
+		Ir:               ir,
+		Mode:             w17registrypb.PushMode_PUSH_MODE_DRY_RUN,
+		ForceInitial:     args.ForceInitial,
+		Decide:           decideFlags,
+		DecideCustomSql:  customSQL,
+		BaseMigrationIds: args.BaseMigrationIDs,
 	})
 	// A console that predates DRY_RUN refuses the unknown mode — which is
 	// why it is a mode and not a flag an old server would ignore and then

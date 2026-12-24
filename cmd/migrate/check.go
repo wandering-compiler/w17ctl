@@ -107,6 +107,13 @@ func (c *CheckCmd) Run() error {
 	}
 	dir := filepath.Join(root, migdecisions.Dir)
 	args := schema.SchemaPushArgs{Protos: src.Protos, Imports: src.Imports, ProjectID: src.ProjectID, Console: src.Console}
+	// Planned against this line's own lock, not the console's newest schema:
+	// a release line behind another that minted later (main behind next) is
+	// not told to undo what that line added. A console that predates the
+	// field plans against its newest schema, as before.
+	if args.BaseMigrationIDs, err = lockPins(c.LockPath); err != nil {
+		return err
+	}
 
 	// --rewrite plans WITHOUT the files and deletes them only once the
 	// console has answered and repair has accepted the answer: deleting first
@@ -358,7 +365,7 @@ func (c *CheckCmd) notGenerated(plan *w17registrypb.PushSchemaResponse, src *Gen
 	if len(out) > 0 {
 		return out, nil
 	}
-	return lockBehindConsole(src.Console, src.ProjectID, c.LockPath, c.PlannerFloor, c.ReleasedLock)
+	return lockBehindConsole(src.Console, src.ProjectID, c.LockPath, c.PlannerFloor, c.ReleasedLock, plan.GetPlannedAtLock())
 }
 
 func (r *report) print() {
@@ -539,7 +546,13 @@ func rel(root, p string) string {
 // never judged: no planner decided it, so its 0 says nothing, and `migrate
 // replace` — the repair the refusal names — refuses one. In the
 // heads-only mode the newest PLANNED migration stands in for a raw head.
-func lockBehindConsole(console, projectID, lockPath string, floor uint32, releasedLock string) ([]string, error) {
+//
+// atLock (the dry run planned against this lock, PushSchemaResponse.
+// planned_at_lock) accepts a pin below the console's latest: another release
+// line minted after this lock, and the dry run already proved the proto has
+// nothing this lock lacks. Without it — a console that ignores the lock's
+// pins — a pin behind the latest still means a lock nobody committed.
+func lockBehindConsole(console, projectID, lockPath string, floor uint32, releasedLock string, atLock bool) ([]string, error) {
 	lk, err := lockfile.Load(lockPath)
 	if err != nil {
 		return nil, err
@@ -597,13 +610,35 @@ func lockBehindConsole(console, projectID, lockPath string, floor uint32, releas
 	// digest, so a right id with an empty or stale digest pins nothing.
 	for _, c := range conns {
 		hist := history[c]
-		got, h := pinned[c], hist[len(hist)-1]
-		switch {
-		case got.TargetMigrationID == "":
-			out = append(out, fmt.Sprintf("%s: the lock pins no migration, the console's latest is %s — commit the lock `migrate generate` wrote", c, h.GetId()))
+		got := pinned[c]
+		if got.TargetMigrationID == "" {
+			out = append(out, fmt.Sprintf("%s: the lock pins no migration, the console's latest is %s — commit the lock `migrate generate` wrote", c, hist[len(hist)-1].GetId()))
 			continue
-		case got.TargetMigrationID != h.GetId():
-			out = append(out, fmt.Sprintf("%s: the lock pins %s, the console's latest is %s — commit the lock `migrate generate` wrote", c, got.TargetMigrationID, h.GetId()))
+		}
+		// The pin need not be the console's latest: another release line
+		// (next) may have minted after this one's (main) lock, and the dry
+		// run above planned against this lock. It must be a live migration
+		// the console lists, with the digest it holds; the history judged
+		// below ends at it.
+		at := -1
+		for i, m := range hist {
+			if m.GetId() == got.TargetMigrationID {
+				at = i
+			}
+		}
+		if at < 0 {
+			out = append(out, fmt.Sprintf("%s: the lock pins %s, which the console does not list for this connection (its latest is %s) — commit the lock `migrate generate` wrote", c, got.TargetMigrationID, hist[len(hist)-1].GetId()))
+			continue
+		}
+		if !atLock && at != len(hist)-1 {
+			out = append(out, fmt.Sprintf("%s: the lock pins %s, the console's latest is %s — commit the lock `migrate generate` wrote", c, got.TargetMigrationID, hist[len(hist)-1].GetId()))
+			continue
+		}
+		h := hist[at]
+		hist = hist[:at+1]
+		switch {
+		case h.GetSupersededBy() != "":
+			out = append(out, fmt.Sprintf("%s: the lock pins %s, which %s superseded — commit the lock `migrate generate` (or `migrate replace`) wrote", c, h.GetId(), h.GetSupersededBy()))
 			continue
 		case got.TargetContentSha256 != h.GetContentSha256():
 			out = append(out, fmt.Sprintf("%s: the lock pins %s with digest %q, the console's is %q — commit the lock `migrate generate` wrote", c, h.GetId(), got.TargetContentSha256, h.GetContentSha256()))
@@ -661,6 +696,28 @@ func migrationsThisReleaseAdds(conn string, hist []*w17registrypb.Migration, rel
 	for _, m := range hist[from:] {
 		if planned(m) {
 			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// lockPins are the migrations the lock at path pins, one per connection; nil
+// when there is no lock yet (a project's first generate writes it).
+func lockPins(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	lk, err := lockfile.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range lk.Connections {
+		if c.TargetMigrationID != "" {
+			out = append(out, c.TargetMigrationID)
 		}
 	}
 	return out, nil
