@@ -127,6 +127,11 @@ func (c *SetCmd) Run() error {
 	if err != nil {
 		return fmt.Errorf("secrets set: %w", err)
 	}
+	if err := writeProblems(values, func(svc string) (map[string]bool, error) {
+		return c.consoleSetKeys(project, svc)
+	}); err != nil {
+		return fmt.Errorf("secrets set: %w", err)
+	}
 	var n int
 	if c.Plain {
 		// Variables need no write code: the project's access is enough.
@@ -148,6 +153,67 @@ func (c *SetCmd) Run() error {
 		}
 	}
 	return nil
+}
+
+// writeProblems refuses a write whose values the service could not use: the
+// checks every deploy's fetch runs (checkValue), here before anything
+// reaches the console, so a value that would crash a service is refused when
+// it is typed, not when a deploy takes it. An empty value is not checked.
+// setKeys answers which keys of a service the console holds set: a keyless S3
+// store passes when the service has AWS_ACCESS_KEY_ID there. No value is
+// repeated in what it returns.
+func writeProblems(values []envValue, setKeys func(svc string) (map[string]bool, error)) error {
+	bySvc := map[string]map[string]string{}
+	for _, v := range values {
+		if bySvc[v.service] == nil {
+			bySvc[v.service] = map[string]string{}
+		}
+		bySvc[v.service][v.key] = v.value
+	}
+	var problems []string
+	for _, v := range values {
+		p := checkValue(v.key, v.value, bySvc[v.service])
+		if p == s3NoKey {
+			held, err := setKeys(v.service)
+			if err != nil {
+				return err
+			}
+			if held["AWS_ACCESS_KEY_ID"] {
+				p = ""
+			}
+		}
+		if p != "" {
+			problems = append(problems, fmt.Sprintf("%s: %s %s", v.service, v.key, p))
+		}
+	}
+	if len(problems) > 0 {
+		sort.Strings(problems)
+		return fmt.Errorf("nothing written — the service could not use these values:\n  %s", strings.Join(problems, "\n  "))
+	}
+	return nil
+}
+
+// consoleSetKeys is the keys of svc the console holds set (not empty) in the
+// environment, read with no read code (secrets list).
+func (c *SetCmd) consoleSetKeys(project, svc string) (map[string]bool, error) {
+	sc, err := storageclient.DialStorageFn(c.Console)
+	if err != nil {
+		return nil, err
+	}
+	defer sc.Close()
+	ctx, cancel := core.ClientCtx()
+	defer cancel()
+	resp, err := sc.ES.ListSecretKeys(ctx, &secretspb.ListSecretKeysReq{ProjectId: project, Environment: c.Env})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, k := range resp.GetKeys() {
+		if k.GetService() == svc && !k.GetEmpty() {
+			out[k.GetKey()] = true
+		}
+	}
+	return out, nil
 }
 
 // servicesDir is the stack this commit renders for the environment — the

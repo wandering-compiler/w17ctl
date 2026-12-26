@@ -24,24 +24,55 @@ var pipelineFiles = []string{
 // pipelines to install, and a note when it is not this binary's own.
 //
 // The pipelines install the client the developer ran, so a CI run reproduces
-// what they did. A prerelease is the exception: an rc of the next minor run on
-// a project whose lock is on a released line (a check that the project still
-// builds, or a stray install) would otherwise move the project's CI and its
-// production deploy onto the prerelease, in three regenerated workflow files
-// that read as routine in review. Then the pipelines keep the version they
-// pin; with none to keep, they install the newest release (an empty version).
-// A lock pinned to a release candidate takes the rc as before.
-func ciPinVersion(root, codegenVersion, self string) (version, note string) {
-	if !isPrerelease(self) || isPrerelease(codegenVersion) {
+// what they did. Two cases are the exception, because they would move the
+// project's CI and its production deploy onto another w17ctl in three
+// regenerated workflow files that read as routine in review:
+//
+//   - a prerelease: an rc of the next minor run on a project whose lock is on
+//     a released line (a check that the project still builds, or a stray
+//     install);
+//   - a release of another line than the lock's codegen_version: w17ctl
+//     v0.3.0 run on a project still on codegen v0.2. The project moves with
+//     `w17ctl update --all`, never as a side effect of a regeneration.
+//
+// Then the pipelines keep the version they pin. With none to keep they take
+// the lock's sdk_version when it is a release of the project's line, else the
+// newest release (an empty version). A lock pinned to a release candidate
+// takes the running client as before.
+func ciPinVersion(root, codegenVersion, sdkVersion, self string) (version, note string) {
+	if self == "" || isPrerelease(codegenVersion) {
+		return self, ""
+	}
+	var why string
+	switch {
+	case isPrerelease(self):
+		why = "this w17ctl (" + self + ") is a prerelease, and the project is on codegen " + orNone(codegenVersion) + ", not on a release candidate"
+	case lineOf(self) != lineOf(codegenVersion):
+		why = "this w17ctl (" + self + ") is of another line than the project's codegen " + orNone(codegenVersion) + " (`w17ctl update --all` moves the project)"
+	default:
 		return self, ""
 	}
 	if kept := pinnedPipelineVersion(root); kept != "" && !isPrerelease(kept) {
-		return kept, "codegen: the pipelines keep w17ctl " + kept + ": this w17ctl (" + self +
-			") is a prerelease, and the project is on codegen " + orNone(codegenVersion) +
-			", not on a release candidate"
+		return kept, "codegen: the pipelines keep w17ctl " + kept + ": " + why
 	}
-	return "", "codegen: the pipelines install the newest w17ctl release: this w17ctl (" + self +
-		") is a prerelease, and the project is on codegen " + orNone(codegenVersion) + ", not on a release candidate"
+	if sdkVersion != "" && !isPrerelease(sdkVersion) && lineOf(sdkVersion) == lineOf(codegenVersion) {
+		return sdkVersion, "codegen: the pipelines install w17ctl " + sdkVersion + " (the lock's sdk_version): " + why
+	}
+	return "", "codegen: the pipelines install the newest w17ctl release: " + why
+}
+
+// lineOf is the release line of a version or a codegen_version: "v0.2" for
+// v0.2.5, v0.2 and v0.2.6-rc.1; "v0.1" for none (a lock without a pin).
+func lineOf(v string) string {
+	if v == "" {
+		return "v0.1"
+	}
+	v, _, _ = strings.Cut(v, "-")
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return v
+	}
+	return parts[0] + "." + parts[1]
 }
 
 // isPrerelease reports whether v is a semver prerelease (v0.3.0-rc.3).

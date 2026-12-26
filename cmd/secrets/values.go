@@ -94,6 +94,39 @@ func redisDSNProblem(v string) string {
 	return ""
 }
 
+// s3DSNProblem: an s3:// store the service could not open — it boots by
+// opening its stores (the gateway HEADs every upload bucket) and exits when
+// one fails, so a deploy that took the value crash-looped the new colour with
+// nothing in its log (an adopter's report). Refused: a value that does not
+// parse (a / + @ : of the secret left unescaped moves the bucket), half a key
+// pair, and a store with endpoint= — not AWS, so no role grants access — that
+// carries no key while the service has no AWS_ACCESS_KEY_ID either.
+func s3DSNProblem(v string, svcValues map[string]string) string {
+	if !strings.HasPrefix(v, "s3://") || strings.Contains(v, "CHANGE_ME") {
+		return ""
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" {
+		return "does not parse as an s3 URL — a / + @ or : in the key must be percent-encoded (%2F %2B %40 %3A)"
+	}
+	if u.User != nil {
+		pw, _ := u.User.Password()
+		if u.User.Username() == "" || pw == "" {
+			return "carries half a key pair — give both <key-id>:<key>, or neither where a role grants access"
+		}
+		return ""
+	}
+	if u.Query().Get("endpoint") != "" && u.Query().Get("profile") == "" && svcValues["AWS_ACCESS_KEY_ID"] == "" {
+		return s3NoKey
+	}
+	return ""
+}
+
+// s3NoKey is s3DSNProblem's refusal of a keyless store at an endpoint, which
+// secrets set re-asks against the console: the service may hold
+// AWS_ACCESS_KEY_ID there already.
+const s3NoKey = "names an endpoint (not AWS, so no role grants access) and carries no key, and the service has no AWS_ACCESS_KEY_ID: it could not open the bucket and would not start — put <key-id>:<key>@ before the bucket"
+
 // fieldKeysProblem: a keyring the service would refuse at boot — or boot
 // with the public development key.
 func fieldKeysProblem(v string) string {
@@ -288,38 +321,85 @@ func valuesProblems(values map[string]map[string]string) []string {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			v := values[svc][k]
-			var p string
-			switch k {
-			case fieldcrypt.EnvKeys:
-				p = fieldKeysProblem(v)
-			case envVar:
-				p = envProblem(v)
-			case deviceKeyVar:
-				p = deviceKeyProblem(v)
-			case natsTokenVar:
-				p = natsTokenProblem(v)
-			}
-			// The web-session key a v0.3 gateway seals its cookie with is
-			// read as the nonce key is (gateway dpopedge web_session.go).
-			if p == "" && (strings.HasSuffix(k, "_DPOP_NONCE_KEY") || strings.HasSuffix(k, "_WEB_SESSION_KEY")) {
-				p = nonceKeyProblem(v)
-			}
-			if p == "" && strings.HasSuffix(k, "_WEB_SESSION_PREVIOUS_KEYS") {
-				p = previousKeysProblem(v)
-			}
-			if p == "" {
-				p = redisDSNProblem(v)
-			}
-			if p == "" {
-				p = rawValueProblem(v)
-			}
-			if p != "" {
+			if p := checkValue(k, values[svc][k], values[svc]); p != "" {
 				problems = append(problems, fmt.Sprintf("%s: %s %s", svc, k, p))
 			}
 		}
 	}
 	return append(problems, crossFileProblems(values)...)
+}
+
+// checkValue is every check of one value: k's own (a keyring, a nonce key,
+// W17_ENV, …), then what its form says it is (a URL of any scheme, a Redis or
+// an S3 store), then what the server's bash would do with it. svcValues are
+// the service's other values (an S3 store may take its key from
+// AWS_ACCESS_KEY_ID). An empty value is not checked: whether a key must be
+// set is the stack's .env.example's question, asked apart. secrets set runs
+// it on what it writes, secrets fetch (every deploy) on what it delivers.
+func checkValue(k, v string, svcValues map[string]string) string {
+	if v == "" {
+		return ""
+	}
+	var p string
+	switch k {
+	case fieldcrypt.EnvKeys:
+		p = fieldKeysProblem(v)
+	case envVar:
+		p = envProblem(v)
+	case deviceKeyVar:
+		p = deviceKeyProblem(v)
+	case natsTokenVar:
+		p = natsTokenProblem(v)
+	}
+	// The web-session key a v0.3 gateway seals its cookie with is
+	// read as the nonce key is (gateway dpopedge web_session.go).
+	if p == "" && (strings.HasSuffix(k, "_DPOP_NONCE_KEY") || strings.HasSuffix(k, "_WEB_SESSION_KEY")) {
+		p = nonceKeyProblem(v)
+	}
+	if p == "" && strings.HasSuffix(k, "_WEB_SESSION_PREVIOUS_KEYS") {
+		p = previousKeysProblem(v)
+	}
+	if p == "" {
+		p = rawValueProblem(v)
+	}
+	if p == "" {
+		p = urlProblem(v)
+	}
+	if p == "" {
+		p = redisDSNProblem(v)
+	}
+	if p == "" {
+		p = s3DSNProblem(v, svcValues)
+	}
+	return p
+}
+
+// reURLValue: a value that is a URL — a scheme, then ://.
+var reURLValue = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// urlProblem: a URL value (postgres://, redis://, nats://, s3://, azblob://,
+// https://, …) its client would not read as meant: one that does not parse —
+// a / @ : ? # of a password left unescaped moves the host — or one with no
+// host. A comma-separated list (a nats cluster) is read URL by URL. Its text
+// never repeats the value.
+func urlProblem(v string) string {
+	if !reURLValue.MatchString(v) || strings.Contains(v, "CHANGE_ME") {
+		return ""
+	}
+	for _, one := range strings.Split(v, ",") {
+		one = strings.TrimSpace(one)
+		if one == "" || !reURLValue.MatchString(one) {
+			continue
+		}
+		u, err := url.Parse(one)
+		if err != nil {
+			return "does not parse as a URL — a / @ : ? or # in a password or key must be percent-encoded (%2F %40 %3A %3F %23)"
+		}
+		if u.Scheme != "file" && u.Host == "" {
+			return "is a URL with no host (" + u.Scheme + "://<host>…)"
+		}
+	}
+	return ""
 }
 
 // rawValueProblem is valueProblem for a value as the console holds it: not
