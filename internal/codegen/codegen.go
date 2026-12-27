@@ -2355,11 +2355,25 @@ func pruneStale(root string, cleanPaths, prunePaths []string, kept map[string]bo
 	if err != nil {
 		return fmt.Errorf("prune orphans: %w", err)
 	}
-	if n+m+s > 0 {
-		fmt.Fprintf(stdout, "codegen: pruned %d stale generated file(s)\n", n+m+s)
+	// A partner API's directory (api/<domain>/<surface>/) holds JSON — a
+	// contract and its schemas — which carries no banner, so the record is
+	// the whole proof: a file an earlier run wrote there, unchanged since,
+	// that this run did not write (the partner block or a listed schema was
+	// removed, the surface renamed) goes. Anything else under api/ is the
+	// author's and stays.
+	a, err := pruneOrphansRecorded(root, []string{partnerAPIRoot}, kept, func(string) bool { return true }, record, stdout)
+	if err != nil {
+		return fmt.Errorf("prune orphans: %w", err)
+	}
+	if n+m+s+a > 0 {
+		fmt.Fprintf(stdout, "codegen: pruned %d stale generated file(s)\n", n+m+s+a)
 	}
 	return nil
 }
+
+// partnerAPIRoot is where codegen writes partner APIs' directories,
+// api/<domain>/<surface>/.
+const partnerAPIRoot = "api"
 
 // scaffoldMarkerRe is the banner of a generate-once Go body (a CLI
 // command's, gateway/generator/cli_gen.go): codegen's at birth, the

@@ -98,9 +98,21 @@ var extractLanguages = map[string]extractLanguage{
 			var b strings.Builder
 			fmt.Fprintf(&b, "FROM %s\n", rssdk.BuildImage)
 			if codev {
+				// A checkout's SDK changes, and each change compiled every crate
+				// again (three minutes). The cache mounts keep the crates between
+				// builds and out of the image; the parser reads a few files, so it
+				// is compiled fast rather than to run fast. Every checkout is
+				// copied to the same path and cargo compares modification times,
+				// so the sources are touched: another checkout's older files
+				// would pass for the ones built last. One build holds the target
+				// directory at a time, from the touch to the install.
 				fmt.Fprintf(&b, "COPY . /src/sdk/%s/\n", rssdk.Dir)
-				fmt.Fprintf(&b, "RUN cargo install --locked --path /src/sdk/%s --features %s --bin %s --root /usr/local\n",
-					rssdk.Dir, rustExtractFeature, rustExtractBin)
+				fmt.Fprintf(&b, "RUN --mount=type=cache,id=w17-i18n-extract-cargo,target=/usr/local/cargo/registry"+
+					" --mount=type=cache,id=w17-i18n-extract-target,target=/target,sharing=locked"+
+					" find /src/sdk/%s -type f -exec touch {} + &&"+
+					" CARGO_TARGET_DIR=/target CARGO_PROFILE_RELEASE_OPT_LEVEL=0"+
+					" cargo install --locked --path /src/sdk/%s --features %s --bin %s --root /usr/local\n",
+					rssdk.Dir, rssdk.Dir, rustExtractFeature, rustExtractBin)
 			} else {
 				// A release is a tag; a pseudo-version names a commit.
 				ref, how := rssdk.Ref(version), "--rev"

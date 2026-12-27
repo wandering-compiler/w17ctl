@@ -16,6 +16,7 @@ import (
 	"github.com/alecthomas/kong"
 
 	admissioncmd "github.com/wandering-compiler/w17ctl/cmd/admission"
+	apicmd "github.com/wandering-compiler/w17ctl/cmd/api"
 	certs "github.com/wandering-compiler/w17ctl/cmd/certs"
 	cicmd "github.com/wandering-compiler/w17ctl/cmd/ci"
 	clientcmd "github.com/wandering-compiler/w17ctl/cmd/client"
@@ -104,6 +105,9 @@ var root struct {
 
 	// --- Codegen / deploy targets (lock's generated_code[] declarations) ---
 	Target targetcmd.Cmd `cmd:"" help:"Declare what codegen emits + how it deploys — the lock's generated_code entries: client (FE clients), grpc-client (Go client pkg), business (business bundle), binary (composed binaries), ci (the build/deploy workflows + e2e CI configs), scale (PROD replicas). All edit the signed lock. See 'target --help'."`
+
+	// --- Partner APIs ---
+	Api apicmd.Cmd `cmd:"" help:"Partner APIs — 'publish <domain>/<surface>' records an API's contract in the signed lock, and codegen then refuses a change that breaks it; 'retire' drops the record."`
 
 	// --- Infrastructure (where and how the project is deployed) ---
 	Infra infracmd.Cmd `cmd:"" help:"The project's infrastructure — swarm (your own servers), aws-ecs, gcp-cloudrun or azure-containerapps — its environments, edge, TLS, database backups and server setup. init / update prompt; show / remove. The next codegen renders deploy/<env>/."`

@@ -15,6 +15,16 @@ import (
 	"strings"
 
 	"github.com/wandering-compiler/sdk/go/lib/configtype"
+	// Every DSN provider's parser, so a typed DSN is held to its reader's
+	// rules whatever kind it is.
+	// The DSN providers a client may link: lib/egress (http_client) pulls the
+	// service host's runtime, which the client never carries (publish-w17ctl's
+	// layering check), and the KV provider is the SDK's internal. Those kinds
+	// are checked here by kind and scheme; the service checks them in full at
+	// boot.
+	_ "github.com/wandering-compiler/sdk/go/lib/egress/mail"
+	_ "github.com/wandering-compiler/sdk/go/lib/kvfs/azblob"
+	_ "github.com/wandering-compiler/sdk/go/lib/kvfs/s3"
 )
 
 // readTypeMarkers is, per service, its typed variables.
@@ -61,7 +71,7 @@ func typeProblems(env string, types map[string]map[string]configtype.Spec, value
 			}
 			s := types[svc][k]
 			if err := s.Check(v); err != nil {
-				out = append(out, fmt.Sprintf("%s/%s in %s: %q — %v (its type: %s)", svc, k, env, v, err, s.Marker(k)[len("# type "+k+" "):]))
+				out = append(out, fmt.Sprintf("%s/%s in %s: %v (its type: %s)", svc, k, env, err, s.Marker(k)[len("# type "+k+" "):]))
 			}
 		}
 	}

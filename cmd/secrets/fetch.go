@@ -103,7 +103,14 @@ func FetchDeployEnv(lockPath, console, env, servicesDir, ref string, strict bool
 	if err != nil {
 		return nil, err
 	}
-	out, err := buildDeployEnvStores(env, expected, set, stores, renamed, resp.GetServices(), strict)
+	// Global values reach each service that declares the key and holds no
+	// value of its own (the service's own wins); one no service declares
+	// reaches nobody.
+	services, unused := withGlobals(resp.GetServices(), resp.GetGlobals(), expected)
+	for _, k := range unused {
+		fmt.Fprintf(core.Stderr, "secrets: the global value %s of %s is declared by no service — delivered to none\n", k, env)
+	}
+	out, err := buildDeployEnvStores(env, expected, set, stores, renamed, services, strict)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +165,17 @@ func ReadDeployEnv(lockPath, console, env, servicesDir, _ string, strict bool) (
 	if err != nil {
 		return nil, err
 	}
+	// A read answers the global values as the service _global.
+	var own []*secretspb.ServiceSecrets
+	var globals []*secretspb.SecretValue
+	for _, s := range services {
+		if s.GetService() == GlobalService {
+			globals = append(globals, s.GetValues()...)
+			continue
+		}
+		own = append(own, s)
+	}
+	services, _ = withGlobals(own, globals, expected)
 	out, err := buildDeployEnvStores(env, expected, set, stores, renamed, services, strict)
 	if err != nil {
 		return nil, err

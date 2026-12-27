@@ -102,6 +102,9 @@ type ClientAddCmd struct {
 	// be REST-addressable — right for a project whose entire API is its
 	// REST API, and impossible for one that keeps most of itself on gRPC.
 	RestSurface string `name:"rest-surface" placeholder:"NAME" help:"Scope the client to one (w17.rest_api) surface by its name (e.g. \"public\"). Empty = the whole project, which requires every method to have a REST route."`
+	// APIs are the app APIs the client covers (clients[].apis), each
+	// <domain>[/<audience>][.<surface>]; not with --rest-surface.
+	APIs []string `name:"api" sep:"none" placeholder:"API" help:"An app API the client covers: <domain>[/<audience>][.<surface>] (e.g. invoicing, booking/org, booking/org.v2). Repeat for several; the client's services follow this order. Default: every app API of the project. Not with --rest-surface."`
 	// Server ships a server-side handler beside the client: `next` is the
 	// same-origin API proxy a Next frontend mounts at app/api/[...path].
 	Server string `name:"server" placeholder:"NAME" help:"Also emit a server-side handler: next (the same-origin API proxy of a Next frontend: server/proxy.ts + server/next.ts). TypeScript core or react clients on codegen v0.3. Default: none."`
@@ -201,6 +204,7 @@ func (c *ClientAddCmd) Run() error {
 		Intent: &codegenpb.LockEditIntent_AddClientStub{
 			AddClientStub: &codegenpb.AddClientStubIntent{
 				RestSurface: strings.TrimSpace(c.RestSurface),
+				Apis:        c.APIs,
 				Framework:   framework,
 				Language:    language,
 				OutputRoot:  outputRoot,
@@ -322,8 +326,12 @@ func (c *ClientListCmd) Run() error {
 		if cl.GetServer() != "" {
 			server = ", server=" + cl.GetServer()
 		}
-		fmt.Fprintf(core.Stdout, "%s/%s at %s (wire=%s, rest_surface=%s%s)\n",
-			cl.GetFramework(), cl.GetLanguage(), cl.GetOutputRoot(), cl.GetWire(), surfaceLabel(cl.GetRestSurface()), server)
+		scope := "rest_surface=" + surfaceLabel(cl.GetRestSurface())
+		if len(cl.GetApis()) > 0 {
+			scope = "apis=" + strings.Join(cl.GetApis(), ",")
+		}
+		fmt.Fprintf(core.Stdout, "%s/%s at %s (wire=%s, %s%s)\n",
+			cl.GetFramework(), cl.GetLanguage(), cl.GetOutputRoot(), cl.GetWire(), scope, server)
 	}
 	return nil
 }
@@ -341,14 +349,16 @@ func surfaceLabel(s string) string {
 // mean editing the signed lock by hand. Only the
 // flags GIVEN change; `--rest-surface ""` clears the scoping.
 type ClientSetCmd struct {
-	OutputRoot  string  `arg:"" name:"output-root" help:"The entry's output root, as 'target client list' prints it."`
-	RestSurface *string `name:"rest-surface" placeholder:"NAME" help:"Serve this (w17.rest_api) surface, by its name. \"\" clears it (the whole project)."`
-	Framework   *string `name:"framework" placeholder:"NAME" help:"One of: core, react, react-native, vue, svelte."`
-	Language    *string `name:"language" placeholder:"NAME" help:"One of: typescript, javascript."`
-	Wire        *string `name:"wire" placeholder:"NAME" help:"One of: json, protobuf, unspecified."`
-	Server      *string `name:"server" placeholder:"NAME" help:"The server-side handler: next (the same-origin API proxy of a Next frontend), or none."`
-	LockPath    string  `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
-	Console     string  `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	OutputRoot  string   `arg:"" name:"output-root" help:"The entry's output root, as 'target client list' prints it."`
+	RestSurface *string  `name:"rest-surface" placeholder:"NAME" help:"Serve this (w17.rest_api) surface, by its name. \"\" clears it (the whole project)."`
+	Framework   *string  `name:"framework" placeholder:"NAME" help:"One of: core, react, react-native, vue, svelte."`
+	Language    *string  `name:"language" placeholder:"NAME" help:"One of: typescript, javascript."`
+	Wire        *string  `name:"wire" placeholder:"NAME" help:"One of: json, protobuf, unspecified."`
+	Server      *string  `name:"server" placeholder:"NAME" help:"The server-side handler: next (the same-origin API proxy of a Next frontend), or none."`
+	APIs        []string `name:"api" sep:"none" placeholder:"API" help:"Replace the app APIs the client covers: <domain>[/<audience>][.<surface>], repeated. Clears --rest-surface."`
+	NoAPIs      bool     `name:"no-apis" help:"Clear the client's apis: it covers every app API of the project again."`
+	LockPath    string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
+	Console     string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
 }
 
 func (c *ClientSetCmd) Run() error {
@@ -387,8 +397,14 @@ func (c *ClientSetCmd) Run() error {
 		}
 		in.Server = &v
 	}
-	if in.RestSurface == nil && in.Framework == nil && in.Language == nil && in.Wire == nil && in.Server == nil {
-		return fmt.Errorf("client set: nothing to change — give at least one of --rest-surface, --framework, --language, --wire, --server")
+	if len(c.APIs) > 0 && c.NoAPIs {
+		return fmt.Errorf("client set: --api and --no-apis are both given — give the list, or clear it")
+	}
+	if len(c.APIs) > 0 || c.NoAPIs {
+		in.Apis = &codegenpb.ClientApis{Apis: c.APIs}
+	}
+	if in.RestSurface == nil && in.Framework == nil && in.Language == nil && in.Wire == nil && in.Server == nil && in.GetApis() == nil {
+		return fmt.Errorf("client set: nothing to change — give at least one of --rest-surface, --api, --no-apis, --framework, --language, --wire, --server")
 	}
 	if err := core.EditLockOnDisk("client set", c.Console, c.LockPath, &codegenpb.LockEditIntent{
 		Intent: &codegenpb.LockEditIntent_SetClientStub{SetClientStub: in},

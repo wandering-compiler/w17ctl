@@ -78,6 +78,7 @@ type SetCmd struct {
 	AllowEmpty bool     `name:"allow-empty" help:"Accept an empty value (refused otherwise: it is how a mistyped pipe blanks a production value)."`
 	Dir        string   `name:"dir" placeholder:"DIR" help:"Write every DIR/<service>.env (dotenv lines) in one write, under one code — what secrets fetch writes, or a whole environment moved from elsewhere. Merges: a key the files leave out keeps its value. Takes no SERVICE or KEY."`
 	Store      string   `name:"store" placeholder:"NAME" help:"Write a store's one value (its W17_STORE_<NAME>_DSN) to every service that opens the store, as the stack's deploy/<env>/services/*/.env.example markers name them — asked for without echo, or one W17_STORE_<NAME>_DSN=… dotenv line on stdin. Every service of a store must name the same place (only the credentials in it may differ: set a narrower one for a single service, such as a scheduled job's, with SERVICE KEY); a deploy refuses a split store. Takes no SERVICE or KEY."`
+	Global     bool     `name:"global" help:"Write GLOBAL values of the environment (stored as _global): every service whose .env.example declares the key gets it, unless it holds a value of its own. Takes KEY… and no SERVICE."`
 	Service    string   `arg:"" optional:"" help:"The stack service the values are for (its <service>.env on the target)."`
 	Keys       []string `arg:"" optional:"" help:"The env var names, each asked for without echo (or KEY=value with --plain). None: dotenv lines KEY=value from stdin, which set only those keys (the service's other keys stay)."`
 }
@@ -86,6 +87,15 @@ type SetCmd struct {
 const maxSecretValue = 64 * 1024
 
 func (c *SetCmd) Run() error {
+	if c.Global {
+		if c.Store != "" || c.Dir != "" {
+			return fmt.Errorf("secrets set: --global writes keys of _global — no --store or --dir")
+		}
+		if c.Service != "" {
+			c.Keys = append([]string{c.Service}, c.Keys...)
+		}
+		c.Service = GlobalService
+	}
 	if c.Store != "" && (c.Service != "" || len(c.Keys) > 0) {
 		return fmt.Errorf("secrets set: --store writes to every service that opens the store — name no SERVICE or KEY (its key is %s)", storeEnvKey(c.Store))
 	}
@@ -127,9 +137,7 @@ func (c *SetCmd) Run() error {
 	if err != nil {
 		return fmt.Errorf("secrets set: %w", err)
 	}
-	if err := writeProblems(values, func(svc string) (map[string]bool, error) {
-		return c.consoleSetKeys(project, svc)
-	}); err != nil {
+	if err := writeProblems(values); err != nil {
 		return fmt.Errorf("secrets set: %w", err)
 	}
 	var n int
@@ -155,34 +163,15 @@ func (c *SetCmd) Run() error {
 	return nil
 }
 
-// writeProblems refuses a write whose values the service could not use: the
-// checks every deploy's fetch runs (checkValue), here before anything
-// reaches the console, so a value that would crash a service is refused when
-// it is typed, not when a deploy takes it. An empty value is not checked.
-// setKeys answers which keys of a service the console holds set: a keyless S3
-// store passes when the service has AWS_ACCESS_KEY_ID there. No value is
-// repeated in what it returns.
-func writeProblems(values []envValue, setKeys func(svc string) (map[string]bool, error)) error {
-	bySvc := map[string]map[string]string{}
-	for _, v := range values {
-		if bySvc[v.service] == nil {
-			bySvc[v.service] = map[string]string{}
-		}
-		bySvc[v.service][v.key] = v.value
-	}
+// writeProblems refuses a write whose values the env file could not carry or
+// whose key's reader would refuse them: the checks every deploy's fetch runs
+// on a value whatever its type (checkValue), here before anything reaches the
+// console. A value's type is its marker's, held to it by the fetch. An empty
+// value is not checked. No value is repeated in what it returns.
+func writeProblems(values []envValue) error {
 	var problems []string
 	for _, v := range values {
-		p := checkValue(v.key, v.value, bySvc[v.service])
-		if p == s3NoKey {
-			held, err := setKeys(v.service)
-			if err != nil {
-				return err
-			}
-			if held["AWS_ACCESS_KEY_ID"] {
-				p = ""
-			}
-		}
-		if p != "" {
+		if p := checkValue(v.key, v.value); p != "" {
 			problems = append(problems, fmt.Sprintf("%s: %s %s", v.service, v.key, p))
 		}
 	}
@@ -191,29 +180,6 @@ func writeProblems(values []envValue, setKeys func(svc string) (map[string]bool,
 		return fmt.Errorf("nothing written — the service could not use these values:\n  %s", strings.Join(problems, "\n  "))
 	}
 	return nil
-}
-
-// consoleSetKeys is the keys of svc the console holds set (not empty) in the
-// environment, read with no read code (secrets list).
-func (c *SetCmd) consoleSetKeys(project, svc string) (map[string]bool, error) {
-	sc, err := storageclient.DialStorageFn(c.Console)
-	if err != nil {
-		return nil, err
-	}
-	defer sc.Close()
-	ctx, cancel := core.ClientCtx()
-	defer cancel()
-	resp, err := sc.ES.ListSecretKeys(ctx, &secretspb.ListSecretKeysReq{ProjectId: project, Environment: c.Env})
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]bool{}
-	for _, k := range resp.GetKeys() {
-		if k.GetService() == svc && !k.GetEmpty() {
-			out[k.GetKey()] = true
-		}
-	}
-	return out, nil
 }
 
 // servicesDir is the stack this commit renders for the environment — the
@@ -528,11 +494,21 @@ func sealAndSend(ctx context.Context, es consolerpcpb.EnvironmentSecretsClient, 
 // UnsetCmd is `w17ctl secrets unset --env E SERVICE KEY`.
 type UnsetCmd struct {
 	consoleFlags
-	Service string `arg:"" help:"The stack service."`
-	Key     string `arg:"" help:"The env var name."`
+	Global  bool   `name:"global" help:"Remove a GLOBAL value (_global): unset --global KEY."`
+	Service string `arg:"" help:"The stack service (with --global: the key)."`
+	Key     string `arg:"" optional:"" help:"The env var name."`
 }
 
 func (c *UnsetCmd) Run() error {
+	if c.Global {
+		if c.Key != "" {
+			return fmt.Errorf("secrets unset: --global takes the key alone (unset --global KEY)")
+		}
+		c.Service, c.Key = GlobalService, c.Service
+	}
+	if c.Key == "" {
+		return fmt.Errorf("secrets unset: give SERVICE KEY (or --global KEY)")
+	}
 	project, err := c.project()
 	if err != nil {
 		return fmt.Errorf("secrets unset: %w", err)
@@ -554,7 +530,7 @@ func (c *UnsetCmd) Run() error {
 // ListCmd is `w17ctl secrets list --env E`: the keys set, never the values.
 type ListCmd struct {
 	consoleFlags
-	Check bool `name:"check" help:"Compare the keys with the stack this commit renders (deploy/<env>/services/*/.env.example), reading no value: a declared key not set fails the command; empty values and keys the stack does not declare are named. Needs no read code — what a deploy fetch would also check about the values themselves (placeholders, passwords that must agree) stays with secrets fetch --check."`
+	Check bool `name:"check" help:"Compare the keys with the stack this commit renders (deploy/<env>/services/*/.env.example), reading no value: a declared key not set fails the command; empty values and keys the stack does not declare are named. The console holds the values themselves to the deploy's checks (a URL that does not parse, an S3 store with no key, placeholders, passwords that must agree) and answers only the problems, so a bad value fails here too. Needs no read code."`
 }
 
 // Run lists the environment's keys with no read code: an environment
@@ -574,12 +550,12 @@ func (c *ListCmd) Run() error {
 	defer sc.Close()
 	ctx, cancel := core.ClientCtx()
 	defer cancel()
-	resp, err := sc.ES.ListSecretKeys(ctx, &secretspb.ListSecretKeysReq{ProjectId: project, Environment: c.Env})
+	resp, err := sc.ES.ListSecretKeys(ctx, &secretspb.ListSecretKeysReq{ProjectId: project, Environment: c.Env, Check: c.Check})
 	if err != nil {
 		return fmt.Errorf("secrets list: %w", err)
 	}
 	if c.Check {
-		return c.check(resp.GetKeys())
+		return c.check(resp.GetKeys(), resp.GetProblems())
 	}
 	if len(resp.GetKeys()) == 0 {
 		fmt.Fprintf(core.Stdout, "no values set in %s\n", c.Env)
@@ -611,7 +587,9 @@ func listedState(k *secretspb.SecretKey) string {
 	}
 }
 
-func (c *ListCmd) check(keys []*secretspb.SecretKey) error {
+// check: problems are the console's verdict on the values themselves (it
+// reads them; this command reads none) — a console before it answers none.
+func (c *ListCmd) check(keys []*secretspb.SecretKey, problems []string) error {
 	abs, err := filepath.Abs(c.LockPath)
 	if err != nil {
 		return err
@@ -628,6 +606,12 @@ func (c *ListCmd) check(keys []*secretspb.SecretKey) error {
 	renamed, err := renamedKeys(servicesDir)
 	if err != nil {
 		return fmt.Errorf("secrets list: %w", err)
+	}
+	// A global value counts as set for every service that declares its key
+	// and holds none of its own.
+	keys, unusedGlobals := keysWithGlobals(keys, expected)
+	for _, k := range unusedGlobals {
+		fmt.Fprintf(core.Stdout, "the global value %s of %s is declared by no service of the stack — delivered to none\n", k, c.Env)
 	}
 	r := checkKeys(c.Env, expected, set, renamed, keys)
 	for _, n := range r.notes {
@@ -666,8 +650,11 @@ func (c *ListCmd) check(keys []*secretspb.SecretKey) error {
 	for _, n := range serviceNotes(c.Env, types, files, set, known) {
 		fmt.Fprintf(core.Stdout, "%s\n", n)
 	}
-	if len(r.missing) > 0 || len(wrong) > 0 {
+	if len(r.missing) > 0 || len(wrong) > 0 || len(problems) > 0 {
 		var parts []string
+		if len(problems) > 0 {
+			parts = append(parts, fmt.Sprintf("%d value(s) of %s that would not work, as the console checked them (fix with secrets set):\n  %s", len(problems), c.Env, strings.Join(problems, "\n  ")))
+		}
 		if len(r.missing) > 0 {
 			parts = append(parts, fmt.Sprintf("%d declared key(s) of %s not set:\n  %s", len(r.missing), c.Env, strings.Join(r.missing, "\n  ")))
 		}

@@ -40,12 +40,16 @@ func EditLockOnDisk(prefix, console, lockPath string, intent *codegenpb.LockEdit
 	if err != nil {
 		return fmt.Errorf("%s: read lock %s: %w", prefix, lockPath, err)
 	}
-	newBytes, err := EditLock(console, lockBytes, intent)
+	resp, err := editLock(console, lockBytes, intent)
 	if err != nil {
 		return fmt.Errorf("%s: %w", prefix, err)
 	}
-	if err := lockfile.WriteAtomic(lockPath, newBytes, 0o644); err != nil {
+	if err := lockfile.WriteAtomic(lockPath, resp.GetLock(), 0o644); err != nil {
 		return fmt.Errorf("%s: write lock: %w", prefix, err)
+	}
+	// What the console has to say about the edit.
+	for _, n := range resp.GetNotes() {
+		fmt.Fprintln(Stdout, n)
 	}
 	return nil
 }
@@ -60,6 +64,14 @@ func EditLockOnDisk(prefix, console, lockPath string, intent *codegenpb.LockEdit
 // it is); it comes from the --console flag / W17_CONSOLE_ADDR env / compiled
 // default.
 func EditLock(console string, lockBytes []byte, intent *codegenpb.LockEditIntent) ([]byte, error) {
+	resp, err := editLock(console, lockBytes, intent)
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetLock(), nil
+}
+
+func editLock(console string, lockBytes []byte, intent *codegenpb.LockEditIntent) (*codegenpb.EditLockResponse, error) {
 	cl, conn, err := dialLockConsole(console)
 	if err != nil {
 		return nil, err
@@ -71,7 +83,7 @@ func EditLock(console string, lockBytes []byte, intent *codegenpb.LockEditIntent
 	if err != nil {
 		return nil, fmt.Errorf("edit lock: %w", err)
 	}
-	return resp.GetLock(), nil
+	return resp, nil
 }
 
 // DescribeLock asks the console for the lock's routing projection (the
