@@ -6,12 +6,14 @@ package report
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode/utf8"
@@ -319,8 +321,20 @@ func diagnostics() string {
 	return d
 }
 
+// listRow is a line of report list --json.
+type listRow struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	ReleasedIn string `json:"released_in,omitempty"`
+	Created    string `json:"created"`
+	Author     string `json:"author"`
+	Title      string `json:"title"`
+}
+
 // ListCmd is `w17ctl report list`.
 type ListCmd struct {
+	JSON    bool   `name:"json" help:"One JSON object per line: id, kind, status, released_in (vX.Y.Z), created, author, title."`
 	Console string `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR,CONSOLE_STORAGE_ADDR" help:"Console endpoint. Defaults to the logged-in console."`
 }
 
@@ -341,6 +355,21 @@ func (c *ListCmd) Run() error {
 		return nil
 	}
 	for _, r := range resp.GetItems() {
+		if c.JSON {
+			row := listRow{
+				ID: r.GetId(), Kind: kindName(r.GetKind()), Status: strings.ToLower(r.GetStatus().String()),
+				Created: r.GetCreatedAt().AsTime().UTC().Format("2006-01-02"), Author: r.GetAuthorEmail(), Title: r.GetTitle(),
+			}
+			if r.GetStatus() == supportpb.IssueReport_RELEASED {
+				row.ReleasedIn = releaseVersion(r.GetReleasedIn())
+			}
+			b, err := json.Marshal(row)
+			if err != nil {
+				return fmt.Errorf("report list: %w", err)
+			}
+			fmt.Fprintf(core.Stdout, "%s\n", b)
+			continue
+		}
 		fmt.Fprintf(core.Stdout, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			r.GetId(), kindName(r.GetKind()), standing(r.GetStatus(), r.GetSeverity(), r.GetHorizon(), r.GetResolution(), r.GetReleasedIn()),
 			r.GetCreatedAt().AsTime().UTC().Format("2006-01-02"), r.GetAuthorEmail(), r.GetTitle())
@@ -369,6 +398,9 @@ func (c *ShowCmd) Run() error {
 	w := core.Stdout
 	fmt.Fprintf(w, "%s report %s — %s\n", kindName(r.GetKind()), r.GetId(), r.GetTitle())
 	fmt.Fprintf(w, "status:   %s\n", standing(r.GetStatus(), r.GetSeverity(), r.GetHorizon(), r.GetResolution(), r.GetReleasedIn()))
+	if rel := strings.TrimSpace(r.GetReleasedIn()); rel != "" && rel != releaseVersion(rel) {
+		fmt.Fprintf(w, "release:  %s\n", rel)
+	}
 	fmt.Fprintf(w, "filed:    %s by %s\n", r.GetCreatedAt().AsTime().UTC().Format("2006-01-02 15:04 UTC"), r.GetAuthorEmail())
 	if !r.GetNotify() {
 		fmt.Fprintln(w, "mail:     off for this report")
@@ -415,6 +447,22 @@ func kindName(k supportpb.IssueReport_Kind) string {
 	return "report"
 }
 
+// versionRe finds a version in a release's text (v0.3.4, 0.3.0-rc.7).
+var versionRe = regexp.MustCompile(`\bv?(\d+\.\d+\.\d+(?:-rc\.\d+)?)\b`)
+
+// releaseVersion is the w17 version a report is released in, in one form,
+// vX.Y.Z — the form of w17ctl update --check, to compare with a project's
+// version (01a2b9c2-35a8). The console stores that form; a report released
+// before it did carries free text (0.3.0, `w17 0.2.5 (SDK …)`, `console
+// <commit> + w17ctl v0.1.0-rc.116`), whose first version is taken. Text
+// without one is shown as it is; report show prints it whole.
+func releaseVersion(release string) string {
+	if m := versionRe.FindStringSubmatch(release); m != nil {
+		return "v" + m[1]
+	}
+	return strings.TrimSpace(release)
+}
+
 // standing is where a report stands, in one phrase.
 func standing(s supportpb.IssueReport_Status, sev supportpb.IssueReport_Severity, h supportpb.IssueReport_Horizon, res supportpb.IssueReport_Resolution, release string) string {
 	lower := func(x fmt.Stringer) string { return strings.ToLower(strings.ReplaceAll(x.String(), "_", " ")) }
@@ -429,7 +477,7 @@ func standing(s supportpb.IssueReport_Status, sev supportpb.IssueReport_Severity
 	case supportpb.IssueReport_RESOLVED:
 		return "fixed, waiting for a release"
 	case supportpb.IssueReport_RELEASED:
-		return "released in " + release
+		return "released in w17 " + releaseVersion(release)
 	case supportpb.IssueReport_CLOSED:
 		return "closed, " + lower(res)
 	case supportpb.IssueReport_WITHDRAWN:

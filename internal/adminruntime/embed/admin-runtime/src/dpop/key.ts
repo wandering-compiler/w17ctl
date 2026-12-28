@@ -96,6 +96,15 @@ export interface KeyStore {
    */
   readonly needsExtractableKey?: boolean;
   /**
+   * The algorithm of the keys this store is given: `ES256` for a store that
+   * persists only a P-256 key (as every key was before 0.3), `EdDSA` for
+   * Ed25519 only. Absent: Ed25519 where WebCrypto has it, else P-256 — and a
+   * store that writes the key out must then persist and import it by its
+   * JWK (`kty` OKP/`crv` Ed25519, or EC/P-256). A stored pair of either
+   * algorithm is still used as it is.
+   */
+  readonly keyAlg?: DpopAlg | undefined;
+  /**
    * Stores `keyPair` unless the store already holds a pair, atomically, and
    * returns the pair the store holds afterwards — the given one or the one
    * that was there. A store shared by several pages at once (IndexedDB is
@@ -144,7 +153,7 @@ export async function loadOrCreateKey(store: KeyStore): Promise<DpopKey> {
   // library's, a damaged one) counts as absent and is replaced: refusing it
   // would fail every request for good. A usable pair is used as it is,
   // whichever of the two it is.
-  const pair = await generateKeyPair(store.needsExtractableKey === true);
+  const pair = await generateKeyPair(store.needsExtractableKey === true, store.keyAlg);
   if (store.saveIfAbsent && !stored) {
     const held = await usableKey(await store.saveIfAbsent(pair));
     if (held) return held;
@@ -196,6 +205,10 @@ export class FallbackKeyStore implements KeyStore {
 
   get needsExtractableKey(): boolean {
     return (this.switched ? this.fallback : this.primary).needsExtractableKey === true;
+  }
+
+  get keyAlg(): DpopAlg | undefined {
+    return (this.switched ? this.fallback : this.primary).keyAlg;
   }
 
   /** True once the primary store has failed and the fallback is in use. */

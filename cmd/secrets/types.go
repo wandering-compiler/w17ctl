@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/wandering-compiler/sdk/go/lib/configtype"
+	"gopkg.in/yaml.v3"
 	// Every DSN provider's parser, so a typed DSN is held to its reader's
 	// rules whatever kind it is.
 	// The DSN providers a client may link: lib/egress (http_client) pulls the
@@ -99,17 +100,62 @@ func fileValues(servicesDir string) (map[string]map[string]string, error) {
 	return out, nil
 }
 
+// composeNames are the names the stack's compose files answer to in its
+// networks, beside the services of an env file: every service a
+// services/<svc>/compose.yaml declares, and its network aliases. The private
+// proxy has no env file of its own and answers as <domain>-private, the
+// address codegen gives a private surface's callers (01a2b9c2).
+func composeNames(servicesDir string) (map[string]bool, error) {
+	files, _ := filepath.Glob(filepath.Join(servicesDir, "*", "compose.yaml"))
+	out := map[string]bool{}
+	for _, f := range files {
+		b, err := os.ReadFile(f) // #nosec G304 -- the project's own rendered file
+		if err != nil {
+			return nil, err
+		}
+		var doc struct {
+			Services map[string]struct {
+				Networks yaml.Node `yaml:"networks"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		for name, s := range doc.Services {
+			out[name] = true
+			// networks is a list of names or a map of name → settings; only
+			// the map carries aliases.
+			var nets map[string]struct {
+				Aliases []string `yaml:"aliases"`
+			}
+			if s.Networks.Kind == yaml.MappingNode && s.Networks.Decode(&nets) == nil {
+				for _, n := range nets {
+					for _, a := range n.Aliases {
+						out[a] = true
+					}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 // serviceNotes are an environment's warnings about its internal services:
 // an address that names a service the stack does not run (`host_port
 // service=…` markers, with the value the environment sets or else the file's
 // own), and a storage or business tier that no address of the stack reaches.
+// extra are the further names the stack answers to (composeNames): a
+// service without an env file, a network alias.
 // value answers a service's value of a key as the environment sets it, false
 // for one not known here. A key the deploy sets itself (deploySet: a cloud
 // target's address of a service) is the target's, not checked here.
-func serviceNotes(env string, types map[string]map[string]configtype.Spec, files map[string]map[string]string, deploySet map[string]map[string]bool, value func(svc, key string) (string, bool)) []string {
+func serviceNotes(env string, types map[string]map[string]configtype.Spec, files map[string]map[string]string, extra map[string]bool, deploySet map[string]map[string]bool, value func(svc, key string) (string, bool)) []string {
 	stack := map[string]bool{}
 	for svc := range files {
 		stack[svc] = true
+	}
+	for n := range extra {
+		stack[n] = true
 	}
 	reached := map[string]bool{}
 	var out []string

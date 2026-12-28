@@ -647,7 +647,11 @@ func (c *ListCmd) check(keys []*secretspb.SecretKey, problems []string) error {
 	if err != nil {
 		return fmt.Errorf("secrets list: %w", err)
 	}
-	for _, n := range serviceNotes(c.Env, types, files, set, known) {
+	names, err := composeNames(servicesDir)
+	if err != nil {
+		return fmt.Errorf("secrets list: %w", err)
+	}
+	for _, n := range serviceNotes(c.Env, types, files, names, set, known) {
 		fmt.Fprintf(core.Stdout, "%s\n", n)
 	}
 	if len(r.missing) > 0 || len(wrong) > 0 || len(problems) > 0 {
