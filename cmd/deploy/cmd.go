@@ -687,6 +687,43 @@ func withCustomImages(images []image, path string) ([]image, []string, error) {
 
 var imageRef = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
+// withNamedCustomImages adds the images of deploy/images.custom.txt that a
+// cloud environment's images.txt names on a `# +custom <image>` line — only
+// those, and never in place of one images.txt builds.
+func withNamedCustomImages(images []image, listPath, customPath string) ([]image, error) {
+	raw, err := os.ReadFile(listPath) // #nosec G304 -- the project's own generated file
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := strings.Fields(line); len(f) >= 3 && f[0] == "#" && f[1] == "+custom" {
+			names = append(names, f[2])
+		}
+	}
+	if len(names) == 0 {
+		return images, nil
+	}
+	if _, err := os.Stat(customPath); err != nil {
+		return nil, fmt.Errorf("%s names images of %s (%s), and there is none: %w", listPath, customPath, strings.Join(names, ", "), err)
+	}
+	custom, err := readImages(customPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		i := slices.IndexFunc(custom, func(im image) bool { return im.name == n })
+		if i < 0 {
+			return nil, fmt.Errorf("%s names image %s, which %s does not list (<image> <context> <Dockerfile> [KEY=VALUE …])", listPath, n, customPath)
+		}
+		if slices.ContainsFunc(images, func(im image) bool { return im.name == n }) {
+			return nil, fmt.Errorf("%s: image %s is built by the environment already — rename it in %s", customPath, n, customPath)
+		}
+		images = append(images, custom[i])
+	}
+	return images, nil
+}
+
 // readsValues reports whether a service of the stack rendered in envDir reads
 // values the console holds — has a services/<name>/.env.example — or the stack
 // is not rendered yet (and so may). A stack of websites has none.

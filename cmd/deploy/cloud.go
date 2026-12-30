@@ -93,6 +93,12 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 	if err != nil {
 		return fmt.Errorf("deploy: %w", err)
 	}
+	// An image of deploy/images.custom.txt the environment runs (an adopter
+	// plugin service's on azure-containerapps): named in images.txt, built
+	// from your line.
+	if images, err = withNamedCustomImages(images, filepath.Join(ciDir, "images.txt"), filepath.Join(root, "deploy", "images.custom.txt")); err != nil {
+		return fmt.Errorf("deploy: %w", err)
+	}
 	platform := firstPlatform(view.GetInfra().GetCi().GetPlatforms())
 	if kind == "azure-containerapps" {
 		// Container Apps runs linux/amd64 alone (the renderer refuses a
