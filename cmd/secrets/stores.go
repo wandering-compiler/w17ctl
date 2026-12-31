@@ -89,8 +89,22 @@ func parseStoreMarkers(src string, body []byte) ([]storeUse, error) {
 				}
 				u.Eviction = ev
 			}
-			if _, dup := idx[u.Name]; dup {
-				return nil, fmt.Errorf("%s: store %s is marked twice", at, u.Name)
+			if j, dup := idx[u.Name]; dup {
+				// A repeat that agrees is one store marked by two tiers of one
+				// process (two gateways of a composed binary, codegen before
+				// 30. 12. 2026): merged, a writer if either writes. One that
+				// disagrees on what the store is cannot be both.
+				prev := &out[j]
+				if prev.Kind != u.Kind || (prev.Eviction != "" && u.Eviction != "" && prev.Eviction != u.Eviction) {
+					return nil, fmt.Errorf("%s: store %s is marked twice, differently (%s %s, then %s %s)", at, u.Name, prev.Kind, prev.Eviction, u.Kind, u.Eviction)
+				}
+				if u.Access == "writer" {
+					prev.Access = "writer"
+				}
+				if prev.Eviction == "" {
+					prev.Eviction = u.Eviction
+				}
+				continue
 			}
 			idx[u.Name] = len(out)
 			out = append(out, u)

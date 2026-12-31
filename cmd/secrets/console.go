@@ -603,6 +603,11 @@ func (c *ListCmd) check(keys []*secretspb.SecretKey, problems []string) error {
 	if err != nil {
 		return fmt.Errorf("secrets list: %w", err)
 	}
+	// The store markers as the deploy's fetch reads them: a file the fetch
+	// would refuse fails here, before a deploy gets that far.
+	if _, err := readStores(servicesDir); err != nil {
+		return fmt.Errorf("secrets list: %w", err)
+	}
 	renamed, err := renamedKeys(servicesDir)
 	if err != nil {
 		return fmt.Errorf("secrets list: %w", err)
