@@ -200,8 +200,8 @@ func printSetup(in *codegenpb.LockInfra) {
 			fmt.Fprintln(w, "    variable  AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID  deploy/"+env.GetName()+"/terraform/bootstrap's outputs")
 			fmt.Fprintln(w, "                              client_id, tenant_id, subscription_id (GitHub OIDC, no Azure secret)")
 			fmt.Fprintln(w, "    variable  TF_STATE_BUCKET the bootstrap's output state: <storage account>/<container>")
-			fmt.Fprintln(w, "    variable  AZURE_DOMAINS_READY  true once every public host's DNS records are in place")
-			fmt.Fprintln(w, "                              (terraform output dns_records; deploy/"+env.GetName()+"/README.md)")
+			fmt.Fprintln(w, "    `w17ctl infra setup --env "+env.GetName()+"` runs the bootstrap and sets these and W17_FETCH_TOKEN; the first")
+			fmt.Fprintln(w, "    deploy creates the infrastructure and binds each host once its DNS records resolve")
 		}
 	}
 	if swarm {

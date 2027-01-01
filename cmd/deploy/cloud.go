@@ -46,6 +46,16 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 		return run(nil, stdout, root, "docker", args...)
 	}
 
+	if kind == "azure-containerapps" {
+		// The registry is one of the environment's resources: the first
+		// deploy creates the infrastructure before it logs in there (the
+		// workflow's infra job, the same script).
+		step("the infrastructure — created if " + c.Env + " has none")
+		if err := run(nil, core.Stdout, root, "docker", c.deployScriptArgs(root, valuesDir, kind, region, deployer, "FIRST_APPLY_ONLY=1")...); err != nil {
+			return fmt.Errorf("deploy: deploy.sh (FIRST_APPLY_ONLY): %w", err)
+		}
+	}
+
 	step("log in to the environment's registry")
 	var registry, prefix, user string
 	var token bytes.Buffer
@@ -140,8 +150,21 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 	}
 
 	step("deploy/" + c.Env + "/ci/deploy.sh — " + kind)
+	if err := run(nil, core.Stdout, root, "docker", c.deployScriptArgs(root, valuesDir, kind, region, deployer, "TAG="+tag)...); err != nil {
+		return fmt.Errorf("deploy: deploy.sh: %w", err)
+	}
+	c.record(sha)
+	fmt.Fprint(core.Stdout, c.deployed(tag, kind))
+	fmt.Fprint(core.Stdout, warning)
+	return nil
+}
+
+// deployScriptArgs is the docker run of deploy/<env>/ci/deploy.sh in the
+// deployer image, with mode (TAG=… for a deploy, FIRST_APPLY_ONLY=1 for the
+// infrastructure alone) in its environment.
+func (c *Cmd) deployScriptArgs(root, valuesDir, kind, region, deployer, mode string) []string {
 	args := []string{"run", "--rm", "-v", root + ":/work", "-w", "/work", "-v", valuesDir + ":/values:ro",
-		"-e", "HOME=/tmp", "-e", "VALUES_DIR=/values", "-e", "TAG=" + tag, "-e", "TF_STATE_BUCKET=" + c.StateBucket, "-e", "AWS_REGION=" + region}
+		"-e", "HOME=/tmp", "-e", "VALUES_DIR=/values", "-e", mode, "-e", "TF_STATE_BUCKET=" + c.StateBucket, "-e", "AWS_REGION=" + region}
 	if os.Getenv("DOMAINS_READY") != "" {
 		// azure-containerapps: the public hosts' DNS records are in place.
 		args = append(args, "-e", "DOMAINS_READY")
@@ -151,14 +174,7 @@ func (c *Cmd) deployCloud(root, envDir, kind string, env *codegenpb.LockInfraEnv
 		args = append(args, "-u", fmt.Sprintf("%d:%d", u, os.Getgid()))
 	}
 	args = append(args, core.CloudCredentialArgs(kind, "/creds")...)
-	args = append(args, deployer, "bash", "-c", copyCLIConfig+"exec bash deploy/"+c.Env+"/ci/deploy.sh")
-	if err := run(nil, core.Stdout, root, "docker", args...); err != nil {
-		return fmt.Errorf("deploy: deploy.sh: %w", err)
-	}
-	c.record(sha)
-	fmt.Fprint(core.Stdout, c.deployed(tag, kind))
-	fmt.Fprint(core.Stdout, warning)
-	return nil
+	return append(args, deployer, "bash", "-c", copyCLIConfig+"exec bash deploy/"+c.Env+"/ci/deploy.sh")
 }
 
 // copyCLIConfig copies the read-only mounted CLI configurations into the

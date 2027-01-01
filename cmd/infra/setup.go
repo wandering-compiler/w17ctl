@@ -25,6 +25,10 @@ type SetupCmd struct {
 	Args     []string `arg:"" optional:"" passthrough:"" help:"Passed to setup.sh after --, e.g. -- --backup-device /dev/disk/by-id/<id>."`
 	LockPath string   `name:"lock" placeholder:"PATH" default:"w17/lock.yaml" help:"Path to the lock file."`
 	Console  string   `name:"console" placeholder:"grpcs://HOST:PORT" env:"W17_CONSOLE_ADDR" help:"gRPC endpoint of the console (owns the lock). Optional — falls back to the console you are logged in to, then the binary's compile-time default."`
+	// azure-containerapps: the whole environment from here (setup_azure.go).
+	Repo            string `name:"repo" placeholder:"OWNER/NAME" help:"azure-containerapps: the GitHub repository whose w17-deploy-<env> workflow deploys (default: the origin remote)."`
+	Deploy          bool   `name:"deploy" help:"azure-containerapps: start the first deploy when the setup is done (its infra job creates the infrastructure)."`
+	FetchTokenStdin bool   `name:"fetch-token-stdin" help:"azure-containerapps: read the deploy bot's token (W17_FETCH_TOKEN) from stdin instead of asking on the terminal."`
 }
 
 func (c *SetupCmd) Run() error {
@@ -36,8 +40,18 @@ func (c *SetupCmd) Run() error {
 	if err != nil {
 		return fmt.Errorf("infra setup: %w", err)
 	}
+	if env.GetTargetKind() == "azure-containerapps" {
+		lockAbs, err := filepath.Abs(c.LockPath)
+		if err != nil {
+			return err
+		}
+		if err := setupAzure(c, view, env, filepath.Dir(filepath.Dir(lockAbs))); err != nil {
+			return fmt.Errorf("infra setup: %w", err)
+		}
+		return nil
+	}
 	if env.GetTargetKind() != "swarm" {
-		return fmt.Errorf("infra setup: prepares a swarm environment's server; %s deploys onto %s (%s), which brings its own machines", c.Env, env.GetTarget(), env.GetTargetKind())
+		return fmt.Errorf("infra setup: prepares a swarm server or a whole azure-containerapps environment; %s deploys onto %s (%s) — its README.md, First install", c.Env, env.GetTarget(), env.GetTargetKind())
 	}
 	target := env.GetHost().GetSsh()
 	if target == "" {

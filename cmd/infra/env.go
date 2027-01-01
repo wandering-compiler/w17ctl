@@ -91,6 +91,9 @@ func (c *EnvAddCmd) Run() error {
 	if kind == "swarm" {
 		fmt.Fprintf(core.Stdout, "  w17ctl infra setup --env %s            # prepares its server (once per server)\n", c.Name)
 	}
+	if kind == "azure-containerapps" {
+		fmt.Fprintf(core.Stdout, "  w17ctl infra setup --env %s            # bootstrap, GitHub environment, deploy bot's token (after its values)\n", c.Name)
+	}
 	fmt.Fprintf(core.Stdout, "  w17ctl secrets list --env %s --check   # its values start empty: what each service needs\n", c.Name)
 	fmt.Fprintf(core.Stdout, "  w17ctl secrets set --env %s …          # then deploy\n", c.Name)
 	return nil

@@ -32,7 +32,7 @@ type Cmd struct {
 	Workload WorkloadCmd `cmd:"" help:"Add or remove a workload: a container w17 did not generate (a frontend, a Python or Rust service), or the tuning of a generated bundle."`
 	Migrate  MigrateCmd  `cmd:"" help:"Bring w17/infra.yaml to the form the project's codegen version reads: a lock's infra block moved into the file; on v0.3, a file written the 0.2 way (ssh / region / edge / limits … beside kind, archive_timeout_s, route.host) rewritten into swarm: / cloud: blocks, durations and hosts, with the defaults that depend on an environment's name written out. Every infra edit does it too."`
 	Plan     PlanCmd     `cmd:"" help:"What a deploy of an environment would change: the rendered stack against what the server runs (swarm), or terraform plan (aws-ecs / gcp-cloudrun / azure-containerapps)."`
-	Setup    SetupCmd    `cmd:"" help:"Prepare an environment's server (swarm): copy deploy/<env>/install to the target's ssh and run setup.sh there as root, with your own SSH key."`
+	Setup    SetupCmd    `cmd:"" help:"Prepare an environment: swarm — copy deploy/<env>/install to the target's ssh and run setup.sh there as root, with your own SSH key; azure-containerapps — the whole environment with your az and gh sign-ins (bootstrap, GitHub environment and variables, the deploy bot's token; the first deploy creates the infrastructure)."`
 	Recover  RecoverCmd  `cmd:"" help:"A dead server's environment on a new one (swarm): setup.sh on --to, the stack's files and the values from the console, then every backed-up database server restored from its latest backup (install/recover.sh) after you confirm the old server is off. Deploys nothing: the deploy that follows starts the databases."`
 	Restore  RestoreCmd  `cmd:"" help:"One database of a running swarm environment back from its server's latest backup (install/restore-db.sh): a side instance, a dump of the database from it, the current one kept as <db>_before_restore_<ts>, the dump restored and migrated by the release running now. --drop-previous <ts> drops a kept copy."`
 }
@@ -142,9 +142,11 @@ func envNames(in *codegenpb.LockInfra) string {
 }
 
 func printNextSteps(in *codegenpb.LockInfra) {
-	swarm := false
+	swarm, azure := false, false
 	for _, e := range in.GetEnvironments() {
-		swarm = swarm || firstNonEmpty(e.GetTargetKind(), in.GetTarget()) == "swarm"
+		kind := firstNonEmpty(e.GetTargetKind(), in.GetTarget())
+		swarm = swarm || kind == "swarm"
+		azure = azure || kind == "azure-containerapps"
 	}
 	fmt.Fprintln(core.Stdout, "next:")
 	fmt.Fprintln(core.Stdout, "  1. w17ctl codegen                       — renders deploy/<env>/ (commit w17/infra.yaml; deploy/ is generated)")
@@ -154,6 +156,9 @@ func printNextSteps(in *codegenpb.LockInfra) {
 	fmt.Fprintln(core.Stdout, "  2. w17ctl secrets set --env <env> …     — each service's values, as its .env.example names them (or the project's page)")
 	fmt.Fprintln(core.Stdout, "  3. a machine account with Deploy access — the project's page → Deploy access to <env>; the deploy fetches with its token")
 	fmt.Fprintln(core.Stdout, "  4. w17ctl target ci init                — the build and deploy workflows")
+	if azure {
+		fmt.Fprintln(core.Stdout, "  5. w17ctl infra setup --env <env>       — azure: the bootstrap, the GitHub environment and the deploy bot's token, then deploy (its first run creates the infrastructure)")
+	}
 }
 
 // ShowCmd is `w17ctl infra show`.
