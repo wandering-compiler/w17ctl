@@ -568,6 +568,11 @@ func Run(console string, force bool, adoptGitignore bool, gofmt string, retries 
 	if err := checkHandWrittenRequestMetadata(root, genDir, view.GetCodegenVersion()); err != nil {
 		return core.GateFailed(err)
 	}
+	// A RegisterBusiness in its 0.2 shape fails only when the image is built
+	// (business_gate.go).
+	if err := checkRegisterBusiness(root, genDir, view.GetCodegenVersion(), view.GetBusinessBundles()); err != nil {
+		return core.GateFailed(err)
+	}
 	if len(in.files) == 0 && len(in.infra) == 0 {
 		return fmt.Errorf("no .proto files found under %s, and no w17/infra.yaml — a project generates its API from proto, or only its infrastructure (websites) from w17/infra.yaml", filepath.Join(root, protoDir))
 	}
