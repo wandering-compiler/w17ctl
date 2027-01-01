@@ -425,7 +425,10 @@ func buildDeployEnvStores(env string, expected map[string][]string, deploySet ma
 			fallback[u.EnvKey] = u
 		}
 		for _, k := range expected[svc] {
-			if have[k] {
+			// A key the file declares under a `set by the deploy` note: the
+			// deploy provides it, and the console's value, if any, was left
+			// out above.
+			if have[k] || deploySet[svc][k] {
 				continue
 			}
 			if u, ok := fallback[k]; ok {
