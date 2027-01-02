@@ -105,6 +105,43 @@ func repoFromRemote(url string) string {
 	return ""
 }
 
+// subjectRepo is the repository part of a subject prefix GitHub returns:
+// owner/name, or owner@<id>/name@<id>.
+var subjectRepo = regexp.MustCompile(`^repo:([\w.-]+(?:@\d+)?/[\w.-]+(?:@\d+)?)$`)
+
+// oidcRepository is the repository as the subject of its GitHub Actions tokens
+// names it, which is what the deploy identity trusts. A repository created,
+// renamed or transferred after 15 July 2026, or opted in, has its owner's and
+// its own id in it (owner@<id>/name@<id>); only GitHub knows which.
+func (s *azureSetup) oidcRepository() (string, error) {
+	path := "repos/" + s.repo + "/actions/oidc/customization/sub"
+	raw, err := s.output(s.root, "gh", "api", path)
+	if err != nil {
+		return "", fmt.Errorf("the subject of the repository's GitHub Actions tokens (gh api %s): %w", path, err)
+	}
+	var c struct {
+		UseDefault bool     `json:"use_default"`
+		Keys       []string `json:"include_claim_keys"`
+		Immutable  bool     `json:"use_immutable_subject"`
+		Prefix     string   `json:"sub_claim_prefix"`
+	}
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		return "", fmt.Errorf("the subject of the repository's GitHub Actions tokens (gh api %s): %w", path, err)
+	}
+	// repo, context is the default template spelled out.
+	if !c.UseDefault && strings.Join(c.Keys, ",") != "repo,context" {
+		return "", fmt.Errorf("%s has its own subject template for GitHub Actions tokens (gh api %s), and the deploy identity trusts the default one, repo:<repository>:environment:%s — set use_default back to true there", s.repo, path, s.env)
+	}
+	if c.Prefix == "" && !c.Immutable {
+		return s.repo, nil
+	}
+	m := subjectRepo.FindStringSubmatch(c.Prefix)
+	if m == nil {
+		return "", fmt.Errorf("gh api %s: sub_claim_prefix %q is not repo:<owner>/<name>", path, c.Prefix)
+	}
+	return m[1], nil
+}
+
 func (s *azureSetup) Run() error {
 	for _, tool := range []string{"az", "terraform", "gh", "git"} {
 		if _, err := s.lookPath(tool); err != nil {
@@ -117,6 +154,9 @@ func (s *azureSetup) Run() error {
 	}
 	if !strings.EqualFold(sub, s.subscription) {
 		return fmt.Errorf("az is signed in to subscription %s, and %s lives in %s — `az account set --subscription %s`", sub, s.env, s.subscription, s.subscription)
+	}
+	if err := s.checkRights(); err != nil {
+		return err
 	}
 	if err := s.run(s.root, nil, io.Discard, "gh", "auth", "status"); err != nil {
 		return fmt.Errorf("gh is not signed in — `gh auth login` (with admin on the repository) first")
@@ -132,6 +172,11 @@ func (s *azureSetup) Run() error {
 		return fmt.Errorf("%s/main.tf is missing — run `w17ctl codegen` first", dir)
 	}
 
+	subject, err := s.oidcRepository()
+	if err != nil {
+		return err
+	}
+
 	// 1. The bootstrap, its state kept in the storage account it creates.
 	account := azureStateStorage(s.subscription, s.project, s.env)
 	key := "w17/" + s.env + "-bootstrap.tfstate"
@@ -143,7 +188,7 @@ func (s *azureSetup) Run() error {
 	if err := s.run(dir, nil, nil, "terraform", "init", "-input=false"); err != nil {
 		return fmt.Errorf("bootstrap: terraform init: %w", err)
 	}
-	if err := s.run(dir, nil, nil, "terraform", "apply", "-input=false", "-auto-approve", "-var", "github_repository="+s.repo); err != nil {
+	if err := s.run(dir, nil, nil, "terraform", "apply", "-input=false", "-auto-approve", "-var", "github_repository="+subject); err != nil {
 		return fmt.Errorf("bootstrap: terraform apply: %w", err)
 	}
 	raw, err := s.output(dir, "terraform", "output", "-json")
@@ -234,7 +279,9 @@ func (s *azureSetup) Run() error {
 // restoreState puts the bootstrap's kept state where terraform reads it.
 // Before the first run the storage account does not exist, and there is none.
 func (s *azureSetup) restoreState(dir, account, key, state string) error {
-	if err := s.run(dir, nil, io.Discard, "az", "storage", "account", "show", "--name", account, "--query", "name", "--output", "tsv"); err != nil {
+	// list, not show: before the first run there is no account, and show
+	// prints that as an ERROR the person reads as the setup failing.
+	if found, err := s.output(dir, "az", "storage", "account", "list", "--query", "[?name=='"+account+"'].name", "--output", "tsv"); err != nil || found == "" {
 		return nil // the first run: nothing kept yet
 	}
 	err := s.run(dir, nil, io.Discard, "az", "storage", "blob", "download", "--auth-mode", "login", "--account-name", account,
@@ -294,4 +341,60 @@ func setupAzure(c *SetupCmd, view *codegenpb.LockView, env *codegenpb.LockInfraE
 		return fmt.Errorf("environment %q names no Azure subscription — `w17ctl infra set targets.%s.account=<subscription id>`", c.Env, env.GetTarget())
 	}
 	return s.Run()
+}
+
+// checkRights refuses, before anything is created, a person who cannot finish
+// the bootstrap: it gives the deploy identity Owner on the subscription, which
+// only an Owner or User Access Administrator WITHOUT a condition may assign.
+// The portal's "Allow user to assign all roles except privileged
+// administrator roles" condition excludes Owner, and the bootstrap used to
+// stop half way on it (403 on the role assignment, the rest created). The
+// resources themselves need Owner or Contributor. A list that cannot be read
+// is a warning: the bootstrap then says what it lacks itself.
+func (s *azureSetup) checkRights() error {
+	who, err := s.output(s.root, "az", "ad", "signed-in-user", "show", "--query", "id", "--output", "tsv")
+	if err != nil || who == "" {
+		// A service principal: az account show names its app id.
+		if who, err = s.output(s.root, "az", "account", "show", "--query", "user.name", "--output", "tsv"); err != nil || who == "" {
+			s.say("     warning: could not tell who is signed in to az, so the rights are not checked up front")
+			return nil
+		}
+	}
+	raw, err := s.output(s.root, "az", "role", "assignment", "list", "--assignee", who, "--scope", "/subscriptions/"+s.subscription,
+		"--include-inherited", "--include-groups", "--query", "[].{role:roleDefinitionName,condition:condition}", "--output", "json")
+	var roles []struct {
+		Role      string  `json:"role"`
+		Condition *string `json:"condition"`
+	}
+	if err != nil || json.Unmarshal([]byte(raw), &roles) != nil {
+		s.say("     warning: your role assignments on subscription %s could not be read, so the rights are not checked up front", s.subscription)
+		return nil
+	}
+	assign, create, conditioned := false, false, ""
+	for _, r := range roles {
+		cond := r.Condition != nil && strings.TrimSpace(*r.Condition) != ""
+		switch r.Role {
+		case "Owner", "User Access Administrator":
+			if cond {
+				conditioned = r.Role
+			} else {
+				assign = true
+			}
+		}
+		if r.Role == "Owner" || r.Role == "Contributor" {
+			create = true
+		}
+	}
+	switch {
+	case !assign && conditioned != "":
+		return fmt.Errorf("your %s role on subscription %s carries a condition (such as \"Allow user to assign all roles except privileged administrator roles\"), and the bootstrap gives the deploy identity Owner, which that condition forbids — nothing was created.\n"+
+			"  fix: have your %s assignment changed to one without a condition (Subscription → Access control (IAM) → Role assignments → your %s → Condition: none), or run the setup as someone who has Owner or User Access Administrator without one", conditioned, s.subscription, conditioned, conditioned)
+	case !assign:
+		return fmt.Errorf("you have neither Owner nor User Access Administrator on subscription %s, and the bootstrap gives the deploy identity Owner — nothing was created.\n"+
+			"  fix: get Owner on the subscription, without a condition, or run the setup as someone who has it", s.subscription)
+	case !create:
+		return fmt.Errorf("you may assign roles on subscription %s but not create resources (no Owner or Contributor) — nothing was created.\n"+
+			"  fix: get Owner on the subscription, or Contributor beside User Access Administrator", s.subscription)
+	}
+	return nil
 }
