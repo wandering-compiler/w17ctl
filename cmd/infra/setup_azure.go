@@ -66,6 +66,7 @@ type azureSetup struct {
 	readToken func() (string, error) // nil: no terminal and no --fetch-token-stdin
 
 	root, env, project, subscription, repo string
+	region, target                         string
 	deploy                                 bool
 }
 
@@ -156,6 +157,9 @@ func (s *azureSetup) Run() error {
 		return fmt.Errorf("az is signed in to subscription %s, and %s lives in %s — `az account set --subscription %s`", sub, s.env, s.subscription, s.subscription)
 	}
 	if err := s.checkRights(); err != nil {
+		return err
+	}
+	if err := s.checkRegion(); err != nil {
 		return err
 	}
 	if err := s.run(s.root, nil, io.Discard, "gh", "auth", "status"); err != nil {
@@ -322,6 +326,7 @@ func setupAzure(c *SetupCmd, view *codegenpb.LockView, env *codegenpb.LockInfraE
 	s := &azureSetup{
 		run: execRunner, lookPath: exec.LookPath, out: os.Stderr, sleep: time.Sleep,
 		root: root, env: c.Env, project: view.GetProject(), subscription: env.GetCloud().GetAccount(), repo: c.Repo, deploy: c.Deploy,
+		region: env.GetCloud().GetRegion(), target: env.GetTarget(),
 	}
 	switch {
 	case c.FetchTokenStdin:
@@ -338,7 +343,7 @@ func setupAzure(c *SetupCmd, view *codegenpb.LockView, env *codegenpb.LockInfraE
 		}
 	}
 	if s.subscription == "" {
-		return fmt.Errorf("environment %q names no Azure subscription — `w17ctl infra set targets.%s.account=<subscription id>`", c.Env, env.GetTarget())
+		return fmt.Errorf("environment %q names no Azure subscription — `w17ctl infra set targets.%s.cloud.account=<subscription id>`", c.Env, env.GetTarget())
 	}
 	return s.Run()
 }
@@ -397,4 +402,145 @@ func (s *azureSetup) checkRights() error {
 			"  fix: get Owner on the subscription, or Contributor beside User Access Administrator", s.subscription)
 	}
 	return nil
+}
+
+// pgCapabilitiesAPI is the api-version of PostgreSQL Flexible Server's
+// location capabilities: restricted, geoBackupSupported, the versions.
+const pgCapabilitiesAPI = "2024-08-01"
+
+var (
+	pgServerRE    = regexp.MustCompile(`resource "azurerm_postgresql_flexible_server"`)
+	pgVersionRE   = regexp.MustCompile(`(?m)^\s*version\s*=\s*"(\d+)"`)
+	pgGeoBackupRE = regexp.MustCompile(`(?m)^\s*geo_redundant_backup_enabled\s*=\s*true\b`)
+)
+
+// pgCapability is what checkRegion reads of a location's capabilities. Azure
+// writes its flags as "Enabled"/"Disabled"; a boolean is read too.
+type pgCapability struct {
+	Restricted         any    `json:"restricted"`
+	Reason             string `json:"reason"`
+	GeoBackupSupported any    `json:"geoBackupSupported"`
+	Versions           []struct {
+		Name string `json:"name"`
+	} `json:"supportedServerVersions"`
+}
+
+func pgFlag(v any) (set, known bool) {
+	switch x := v.(type) {
+	case bool:
+		return x, true
+	case string:
+		return strings.EqualFold(x, "Enabled") || strings.EqualFold(x, "true"), x != ""
+	}
+	return false, false
+}
+
+// pgCapabilities asks Azure what PostgreSQL Flexible Server offers the
+// subscription in region; ok is false when the answer cannot be read.
+func (s *azureSetup) pgCapabilities(region string) (pgCapability, bool) {
+	raw, err := s.output(s.root, "az", "rest", "--method", "get", "--url",
+		"https://management.azure.com/subscriptions/"+s.subscription+"/providers/Microsoft.DBforPostgreSQL/locations/"+region+"/capabilities?api-version="+pgCapabilitiesAPI)
+	var resp struct {
+		Value []pgCapability `json:"value"`
+	}
+	if err != nil || json.Unmarshal([]byte(raw), &resp) != nil || len(resp.Value) == 0 {
+		return pgCapability{}, false
+	}
+	c := resp.Value[0]
+	for _, v := range resp.Value[1:] {
+		if r, _ := pgFlag(v.Restricted); r {
+			c.Restricted, c.Reason = v.Restricted, v.Reason
+		}
+		c.Versions = append(c.Versions, v.Versions...)
+	}
+	return c, true
+}
+
+// checkRegion refuses, before anything is created, a region where the
+// environment's PostgreSQL cannot be created for this subscription. Azure
+// closes regions per subscription ("Provisioning is restricted in this
+// region"), and the first apply used to stop 20 minutes in with "The value of
+// the 'Version' should be in: []". It names the open regions of the same
+// geography. An answer that cannot be read is a warning.
+func (s *azureSetup) checkRegion() error {
+	db, err := os.ReadFile(filepath.Join(s.root, "deploy", s.env, "terraform", "database.tf"))
+	if err != nil || !pgServerRE.Match(db) || s.region == "" {
+		return nil // no PostgreSQL server here, or no tree yet (the setup says so next)
+	}
+	version := ""
+	if m := pgVersionRE.FindSubmatch(db); m != nil {
+		version = string(m[1])
+	}
+	geo := pgGeoBackupRE.Match(db)
+	c, ok := s.pgCapabilities(s.region)
+	if !ok {
+		s.say("     warning: could not read what PostgreSQL offers subscription %s in %s, so the region is not checked up front", s.subscription, s.region)
+		return nil
+	}
+	fix := fmt.Sprintf("  fix: choose another region (`w17ctl infra set targets.%s.cloud.region=<region>`, then `w17ctl codegen`) and run the setup again", s.target)
+	if r, _ := pgFlag(c.Restricted); r {
+		reason := strings.TrimSpace(c.Reason)
+		if reason == "" {
+			reason = "provisioning is restricted in this region"
+		}
+		return fmt.Errorf("PostgreSQL Flexible Server is closed to subscription %s in %s: %s — nothing was created.\n%s%s", s.subscription, s.region, reason, s.openRegions(version, geo), fix)
+	}
+	if version != "" && len(c.Versions) > 0 {
+		found := false
+		for _, v := range c.Versions {
+			found = found || v.Name == version
+		}
+		if !found {
+			var names []string
+			for _, v := range c.Versions {
+				names = append(names, v.Name)
+			}
+			return fmt.Errorf("PostgreSQL %s is not offered in %s (offered: %s) — nothing was created.\n%s%s", version, s.region, strings.Join(names, ", "), s.openRegions(version, geo), fix)
+		}
+	}
+	if g, known := pgFlag(c.GeoBackupSupported); geo && known && !g {
+		return fmt.Errorf("%s has no geo-redundant backup for PostgreSQL, and the environment asks for it (database.backup.geo_redundant) — nothing was created.\n%s"+
+			"  fix: choose another region, or turn database.backup.geo_redundant off, and run the setup again", s.region, s.openRegions(version, geo))
+	}
+	return nil
+}
+
+// openRegions lists the regions of region's geography where the environment's
+// PostgreSQL can be created, as a line for a refusal ("" when none is found).
+func (s *azureSetup) openRegions(version string, geo bool) string {
+	group, err := s.output(s.root, "az", "account", "list-locations", "--query", "[?name=='"+s.region+"'].metadata.geographyGroup | [0]", "--output", "tsv")
+	if err != nil || group == "" {
+		return ""
+	}
+	list, err := s.output(s.root, "az", "account", "list-locations", "--query", "[?metadata.regionType=='Physical' && metadata.geographyGroup=='"+group+"'].name", "--output", "tsv")
+	if err != nil {
+		return ""
+	}
+	var open []string
+	for _, r := range strings.Fields(list) {
+		if r == s.region {
+			continue
+		}
+		c, ok := s.pgCapabilities(r)
+		if !ok {
+			continue
+		}
+		if restricted, _ := pgFlag(c.Restricted); restricted {
+			continue
+		}
+		if g, known := pgFlag(c.GeoBackupSupported); geo && known && !g {
+			continue
+		}
+		offered := version == "" || len(c.Versions) == 0
+		for _, v := range c.Versions {
+			offered = offered || v.Name == version
+		}
+		if offered {
+			open = append(open, r)
+		}
+	}
+	if len(open) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("  open to this subscription in %s: %s\n", group, strings.Join(open, ", "))
 }

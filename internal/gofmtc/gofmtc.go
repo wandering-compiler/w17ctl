@@ -110,18 +110,58 @@ func apply(root string, files []*File, format func([]byte) ([]byte, error), trus
 			res.Skipped++
 			continue
 		}
-		if f.Formatted && trustFormatted {
+		sent := f.Formatted && trustFormatted
+		if !sent {
+			out, err := format(f.Contents)
+			if err != nil {
+				return res, fmt.Errorf("gofmt %s: the console emitted invalid Go: %w", f.Path, err)
+			}
+			f.Contents = out
+		}
+		switch {
+		case sameButMarker(filepath.Join(root, f.Path), f.Contents):
+			f.Skip = true
+			res.Skipped++
+		case sent:
 			res.AsSent++
-			continue
+		default:
+			res.Formatted++
 		}
-		out, err := format(f.Contents)
-		if err != nil {
-			return res, fmt.Errorf("gofmt %s: the console emitted invalid Go: %w", f.Path, err)
-		}
-		f.Contents = out
-		res.Formatted++
 	}
 	return res, nil
+}
+
+// sameButMarker reports whether path holds want in everything but the hash on
+// its marker line. An engine that lays its Go out itself hashes other bytes
+// than the one that left the layout to w17ctl, and the code is the same: the
+// file stays as the project committed it, so a console that moves to such an
+// engine leaves no diff behind.
+//
+// Both must carry the marker: a file without one, hand-written or from before
+// the marker, is never taken for codegen's.
+func sameButMarker(path string, want []byte) bool {
+	wantBody, ok := beforeMarker(want)
+	if !ok {
+		return false
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() || st.Size() != int64(len(want)) {
+		return false
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	gotBody, ok := beforeMarker(got)
+	return ok && bytes.Equal(gotBody, wantBody)
+}
+
+// beforeMarker is file without its marker line; false when it has none.
+func beforeMarker(file []byte) ([]byte, bool) {
+	if _, ok := emitHash(file); !ok {
+		return nil, false
+	}
+	return file[:bytes.LastIndex(file, []byte(Marker))], true
 }
 
 // emitHash reads the marker off the END of a file. It lives there so that
